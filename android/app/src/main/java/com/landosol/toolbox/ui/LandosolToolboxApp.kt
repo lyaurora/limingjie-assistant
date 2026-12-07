@@ -365,10 +365,14 @@ fun LandosolToolboxApp() {
         }
         startupDisplayWarning?.let { warning ->
             AlertDialog(
-                onDismissRequest = {},
-                title = { Text("运行环境不符合要求") },
+                onDismissRequest = { startupDisplayWarning = null },
+                title = { Text("运行环境提示") },
                 text = { Text(warning) },
-                confirmButton = {},
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { startupDisplayWarning = null }) {
+                        Text("继续使用")
+                    }
+                },
             )
         }
     }

@@ -9,8 +9,8 @@ data class LabyrinthRuntimeEnvironment(
 )
 
 /**
- * Fixed supported profile: the calibrated 1280x720 @ 320 dpi capture with at least four cores.
- * Any other geometry or a lower core count would run the same templates at a different scale.
+ * Minimum supported profile: at least 1280x720 landscape (including 1080p and 20:9 phones such as
+ * 2400x1080 / 2800x1260 at any system DPI) with at least four CPU cores.
  */
 object LabyrinthRuntimeRequirements {
     const val WIDTH_PIXELS = 1280
@@ -24,14 +24,12 @@ object LabyrinthRuntimeRequirements {
 
 /** Human-readable mismatches; empty means the environment is supported. */
 fun labyrinthRuntimeEnvironmentViolations(environment: LabyrinthRuntimeEnvironment): List<String> = buildList {
-    if (environment.widthPixels != LabyrinthRuntimeRequirements.WIDTH_PIXELS ||
-        environment.heightPixels != LabyrinthRuntimeRequirements.HEIGHT_PIXELS
-    ) {
-        add("分辨率 ${environment.widthPixels}×${environment.heightPixels}，要求 " +
+    val landscapeSupported = environment.widthPixels > environment.heightPixels &&
+        environment.widthPixels >= LabyrinthRuntimeRequirements.WIDTH_PIXELS &&
+        environment.heightPixels >= LabyrinthRuntimeRequirements.HEIGHT_PIXELS
+    if (!landscapeSupported) {
+        add("分辨率 ${environment.widthPixels}×${environment.heightPixels}，要求横屏且不低于 " +
             "${LabyrinthRuntimeRequirements.WIDTH_PIXELS}×${LabyrinthRuntimeRequirements.HEIGHT_PIXELS}")
-    }
-    if (environment.densityDpi != LabyrinthRuntimeRequirements.DENSITY_DPI) {
-        add("DPI ${environment.densityDpi}，要求 ${LabyrinthRuntimeRequirements.DENSITY_DPI}")
     }
     if (environment.availableProcessors < LabyrinthRuntimeRequirements.MINIMUM_PROCESSORS) {
         add("CPU ${environment.availableProcessors} 核，要求至少 ${LabyrinthRuntimeRequirements.MINIMUM_PROCESSORS} 核")
@@ -52,17 +50,17 @@ fun labyrinthRuntimeEnvironmentBlockedMessage(violations: List<String>): String 
     "运行环境不符合要求，已拒绝启动：" + violations.joinToString("；")
 
 /**
- * Startup-only display check. The app accepts either landscape 1280x720 or portrait 720x1280
- * at 320 dpi; any other geometry or dpi gets a warning dialog. This is intentionally separate
- * from [labyrinthRuntimeEnvironmentViolations], which also gates CPU count at task start.
+ * Startup-only display check. Accepts any portrait or landscape display with at least 1280x720
+ * pixels (regardless of system DPI, since capture and recognition operate in physical/scaled
+ * pixels and phones commonly run at 400–600 dpi).
  */
 fun labyrinthDisplayRequirementWarning(environment: LabyrinthRuntimeEnvironment): String? {
-    val landscape = environment.widthPixels == LabyrinthRuntimeRequirements.WIDTH_PIXELS &&
-        environment.heightPixels == LabyrinthRuntimeRequirements.HEIGHT_PIXELS
-    val portrait = environment.widthPixels == LabyrinthRuntimeRequirements.PORTRAIT_WIDTH_PIXELS &&
-        environment.heightPixels == LabyrinthRuntimeRequirements.PORTRAIT_HEIGHT_PIXELS
-    if (landscape || portrait) {
-        if (environment.densityDpi == LabyrinthRuntimeRequirements.DENSITY_DPI) return null
+    val longEdge = maxOf(environment.widthPixels, environment.heightPixels)
+    val shortEdge = minOf(environment.widthPixels, environment.heightPixels)
+    if (longEdge >= LabyrinthRuntimeRequirements.WIDTH_PIXELS &&
+        shortEdge >= LabyrinthRuntimeRequirements.HEIGHT_PIXELS
+    ) {
+        return null
     }
-    return "分辨率要求：1280×720 或 720×1280\nDPI要求：320"
+    return "当前分辨率 ${environment.widthPixels}×${environment.heightPixels} 过低，要求不低于 1280×720"
 }
