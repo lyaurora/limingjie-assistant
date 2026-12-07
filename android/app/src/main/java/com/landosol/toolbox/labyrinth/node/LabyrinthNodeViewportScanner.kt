@@ -328,7 +328,8 @@ class LabyrinthNodeViewportScanner {
         if (logicalColumn in snapshot.mappedLogicalColumns) return true
         val expectedX = expectedScreenCenterX(logicalColumn) ?: return false
         val margin = frameWidth * TARGET_VISIBLE_EDGE_MARGIN_RATIO
-        return expectedX in margin..(frameWidth - margin)
+        val minRecognizableLeft = maxOf(margin, frameWidth * 0.20)
+        return expectedX in minRecognizableLeft..(frameWidth - margin)
     }
 
     fun diagnostics(targetBlockId: Long?): String {

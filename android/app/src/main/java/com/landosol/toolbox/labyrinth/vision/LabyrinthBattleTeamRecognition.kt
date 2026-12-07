@@ -445,13 +445,8 @@ class LabyrinthBattleTeamRecognizer(
         signature: Long,
     ): LabyrinthBattleTeamObservation {
         openingViewportRevision = openingViewportRevision.coerceAtLeast(1L)
-        val reusableMatches = openingStableObservation
-            ?.takeIf { previous -> sameOpeningViewport(previous, layout) }
-            ?.visibleCharacters
-            ?.associateBy(LabyrinthBattleCharacterMatch::slotId)
-            .orEmpty()
-        val visibleCharacters = layout.visibleSlots.mapNotNull { slot ->
-            val observed = observeSlot(
+        val observedCharacters = layout.visibleSlots.mapNotNull { slot ->
+            observeSlot(
                 frame = frame,
                 slot = slot,
                 selected = false,
@@ -460,8 +455,15 @@ class LabyrinthBattleTeamRecognizer(
                 viewport = OPENING_LAYOUT_PROFILE.viewport,
                 allowInitial1088GeometryRefinement = openingGeometryRefinementMode,
             )
-            val previous = reusableMatches[slot.id]
-            if (observed?.selected == true && previous?.trusted == true) {
+        }
+        val reusableMatches = openingStableObservation
+            ?.takeIf { previous -> sameOpeningViewport(previous, layout, observedCharacters) }
+            ?.visibleCharacters
+            ?.associateBy(LabyrinthBattleCharacterMatch::slotId)
+            .orEmpty()
+        val visibleCharacters = observedCharacters.map { observed ->
+            val previous = reusableMatches[observed.slotId]
+            if (observed.selected && previous?.trusted == true) {
                 observed.copy(
                     characterId = previous.characterId,
                     displayName = previous.displayName,
@@ -497,10 +499,43 @@ class LabyrinthBattleTeamRecognizer(
     private fun sameOpeningViewport(
         previous: LabyrinthBattleTeamObservation,
         current: BattleTeamLayout,
-    ): Boolean = previous.currentFilter == current.currentFilter &&
-        abs(previous.scrollbar.position - current.scrollbar.position) <= OPENING_CACHE_SCROLL_TOLERANCE &&
-        previous.visibleCharacters.map(LabyrinthBattleCharacterMatch::slotId).toSet() ==
-        current.visibleSlots.map(Slot::id).toSet()
+        observedCharacters: List<LabyrinthBattleCharacterMatch>,
+    ): Boolean {
+        if (previous.currentFilter != current.currentFilter) return false
+        if (abs(previous.scrollbar.position - current.scrollbar.position) > OPENING_CACHE_SCROLL_TOLERANCE) {
+            return false
+        }
+        return sameTrustedOpeningCardGeometry(previous.visibleCharacters, observedCharacters)
+    }
+
+    /**
+     * Fallback viewport equivalence when a blank/edge cell flips across [cardPresence] after a
+     * selection tap dims a card: verify that every previously trusted card stayed at the same
+     * slot/coordinates and that all still-trusted unselected cards kept the same character id.
+     */
+    private fun sameTrustedOpeningCardGeometry(
+        previous: List<LabyrinthBattleCharacterMatch>,
+        observed: List<LabyrinthBattleCharacterMatch>,
+    ): Boolean {
+        val previousTrusted = previous.filter { it.trusted && !it.characterId.isNullOrBlank() }
+        if (previousTrusted.isEmpty()) return false
+        val observedBySlot = observed.associateBy(LabyrinthBattleCharacterMatch::slotId)
+        var matchedCount = 0
+        for (prev in previousTrusted) {
+            val curr = observedBySlot[prev.slotId] ?: continue
+            if (
+                abs(prev.screenRect.left - curr.screenRect.left) > 6 ||
+                abs(prev.screenRect.top - curr.screenRect.top) > 6
+            ) {
+                return false
+            }
+            if (curr.trusted && curr.characterId != prev.characterId) {
+                return false
+            }
+            matchedCount++
+        }
+        return matchedCount >= 1 && matchedCount >= previousTrusted.size - 1
+    }
 
     private fun waitingForOpeningStability(layout: BattleTeamLayout): LabyrinthBattleTeamObservation =
         LabyrinthBattleTeamObservation(

@@ -355,6 +355,32 @@ class LabyrinthEntryPageClassifierTest {
         assertEquals(LabyrinthEntryPageState.DAWN_REALM_HOME_ACTIVE, activeDawnHome.state)
     }
 
+    @Test
+    fun `strong relic and shop modals override dimmed wide screen node map controls`() {
+        val relicOverMap = classifier.classify(
+            scores(
+                EntryAnchorId.LINK_CHOICE_TITLE to 0.92,
+                EntryAnchorId.RELIC_CHOICE_INSTRUCTION to 0.88,
+                EntryAnchorId.LINK_CHOICE_REMAINING to 0.90,
+                EntryAnchorId.NODE_HEADER_STANDARD to 0.86,
+                EntryAnchorId.NODE_CHARACTERS_STANDARD to 0.90,
+                EntryAnchorId.NODE_RETURN_STANDARD to 0.89,
+            ),
+        )
+        assertEquals(LabyrinthEntryPageState.RELIC_CHOICE, relicOverMap.state)
+
+        val shopConfirmOverMap = classifier.classify(
+            scores(
+                EntryAnchorId.SHOP_TITLE to 0.94,
+                EntryAnchorId.SHOP_PURCHASE_CONFIRMATION_TITLE to 0.91,
+                EntryAnchorId.NODE_HEADER_STANDARD to 0.88,
+                EntryAnchorId.NODE_CHARACTERS_STANDARD to 0.90,
+                EntryAnchorId.NODE_RETURN_STANDARD to 0.89,
+            ),
+        )
+        assertEquals(LabyrinthEntryPageState.SHOP_PURCHASE_CONFIRMATION, shopConfirmOverMap.state)
+    }
+
     private fun scores(vararg values: Pair<String, Double>): LabyrinthAnchorScores =
         LabyrinthAnchorScores(values.toMap())
 }

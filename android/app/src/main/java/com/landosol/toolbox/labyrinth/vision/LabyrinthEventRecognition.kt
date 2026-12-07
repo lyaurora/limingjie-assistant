@@ -333,10 +333,15 @@ class LabyrinthEventLayoutMapper(
         if (frameWidth <= 0 || frameHeight <= 0 || left !in 0.0..1.0 || top !in 0.0..1.0 ||
             right !in 0.0..1.0 || bottom !in 0.0..1.0 || left >= right || top >= bottom
         ) return null
-        val pixelLeft = (left * frameWidth).toInt().coerceIn(0, frameWidth - 1)
-        val pixelTop = (top * frameHeight).toInt().coerceIn(0, frameHeight - 1)
-        val pixelRight = (right * frameWidth).toInt().coerceIn(pixelLeft + 1, frameWidth)
-        val pixelBottom = (bottom * frameHeight).toInt().coerceIn(pixelTop + 1, frameHeight)
+        val scale = minOf(frameWidth / 1920.0, frameHeight / 1080.0)
+        val viewportWidth = 1920.0 * scale
+        val viewportHeight = 1080.0 * scale
+        val originX = (frameWidth - viewportWidth) / 2.0
+        val originY = (frameHeight - viewportHeight) / 2.0
+        val pixelLeft = (originX + left * viewportWidth).toInt().coerceIn(0, frameWidth - 1)
+        val pixelTop = (originY + top * viewportHeight).toInt().coerceIn(0, frameHeight - 1)
+        val pixelRight = (originX + right * viewportWidth).toInt().coerceIn(pixelLeft + 1, frameWidth)
+        val pixelBottom = (originY + bottom * viewportHeight).toInt().coerceIn(pixelTop + 1, frameHeight)
         return EntryPixelRect(pixelLeft, pixelTop, pixelRight - pixelLeft, pixelBottom - pixelTop)
     }
 }

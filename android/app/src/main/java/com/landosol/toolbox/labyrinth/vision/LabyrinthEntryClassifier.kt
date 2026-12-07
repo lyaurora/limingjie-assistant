@@ -322,9 +322,44 @@ class LabyrinthEntryPageClassifier(
         // reward popup read as UNKNOWN and the run never closed it). When every modal anchor is
         // strong, the modal owns the frame regardless of what is underneath.
         val itemRewardModalScore = stateScores.getValue(LabyrinthEntryPageState.ITEM_REWARD)
-        // On ultra-wide screens (e.g. 20:9), the dimmed node map controls remain visible on both
-        // sides of the centred "角色加入" modal and can narrow its margin against NODE_SELECTION.
+        // On ultra-wide screens (e.g. 20:9), dimmed node map controls remain visible on both
+        // sides of centered 16:9 modals (角色加入 / 遗物三选一 / 连结印记 / 角色奖励 / 商店)
+        // and score highly under mean-centered Pearson correlation, narrowing the margin against
+        // NODE_SELECTION / NODE_MAP_VIEW.
+        val mapOverlayStates = setOf(
+            LabyrinthEntryPageState.NODE_SELECTION,
+            LabyrinthEntryPageState.NODE_MAP_VIEW,
+        )
+        fun modalOverridesMap(modalState: LabyrinthEntryPageState, modalScore: Double): Boolean =
+            modalScore >= maxOf(minScore, MODAL_OVERLAY_MIN_SCORE) && (
+                best.key in mapOverlayStates || (
+                    best.key == modalState && (
+                        second == null ||
+                            second.key in mapOverlayStates ||
+                            bestRankingScore - secondRankingScore >= minMargin
+                        )
+                    )
+                )
         val characterJoinedModalScore = stateScores.getValue(LabyrinthEntryPageState.CHARACTER_JOINED)
+        val linkChoiceCardSignature = anchorScores[EntryAnchorId.LINK_CHOICE_CARD_SIGNATURE]
+        val linkChoiceModalScore = if (linkChoiceCardSignature >= minScore) {
+            stateScores.getValue(LabyrinthEntryPageState.LINK_CHOICE)
+        } else {
+            0.0
+        }
+        val relicChoiceModalScore = if (
+            rankingScores.getValue(LabyrinthEntryPageState.RELIC_CHOICE) >=
+                rankingScores.getValue(LabyrinthEntryPageState.LINK_CHOICE)
+        ) {
+            stateScores.getValue(LabyrinthEntryPageState.RELIC_CHOICE)
+        } else {
+            0.0
+        }
+        val initialSelectionModalScore = stateScores.getValue(LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION)
+        val shopPurchaseConfirmScore = stateScores.getValue(LabyrinthEntryPageState.SHOP_PURCHASE_CONFIRMATION)
+        val shopPurchaseCompleteScore = stateScores.getValue(LabyrinthEntryPageState.SHOP_PURCHASE_COMPLETE)
+        val shopExitConfirmScore = stateScores.getValue(LabyrinthEntryPageState.SHOP_EXIT_CONFIRMATION)
+        val shopModalScore = stateScores.getValue(LabyrinthEntryPageState.SHOP)
         // The RESULT banner is a large, full-colour, one-of-a-kind crop: nothing else in the game
         // scores near 1.0 against it. The run-result page it announces is a modal over the map, so
         // the map's header and side controls stay visible underneath and score highly, exactly as
@@ -360,6 +395,20 @@ class LabyrinthEntryPageClassifier(
                 LabyrinthEntryPageState.NODE_MAP_VIEW,
                 LabyrinthEntryPageState.RUN_CLEAR_RESULT,
             ) -> LabyrinthEntryPageState.RUN_CLEAR_RESULT
+            modalOverridesMap(LabyrinthEntryPageState.SHOP_PURCHASE_CONFIRMATION, shopPurchaseConfirmScore) ->
+                LabyrinthEntryPageState.SHOP_PURCHASE_CONFIRMATION
+            modalOverridesMap(LabyrinthEntryPageState.SHOP_PURCHASE_COMPLETE, shopPurchaseCompleteScore) ->
+                LabyrinthEntryPageState.SHOP_PURCHASE_COMPLETE
+            modalOverridesMap(LabyrinthEntryPageState.SHOP_EXIT_CONFIRMATION, shopExitConfirmScore) ->
+                LabyrinthEntryPageState.SHOP_EXIT_CONFIRMATION
+            modalOverridesMap(LabyrinthEntryPageState.SHOP, shopModalScore) ->
+                LabyrinthEntryPageState.SHOP
+            modalOverridesMap(LabyrinthEntryPageState.LINK_CHOICE, linkChoiceModalScore) ->
+                LabyrinthEntryPageState.LINK_CHOICE
+            modalOverridesMap(LabyrinthEntryPageState.RELIC_CHOICE, relicChoiceModalScore) ->
+                LabyrinthEntryPageState.RELIC_CHOICE
+            modalOverridesMap(LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION, initialSelectionModalScore) ->
+                LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION
             best.value < minScore -> LabyrinthEntryPageState.UNKNOWN
             bestRankingScore - secondRankingScore < minMargin -> LabyrinthEntryPageState.UNKNOWN
             else -> best.key

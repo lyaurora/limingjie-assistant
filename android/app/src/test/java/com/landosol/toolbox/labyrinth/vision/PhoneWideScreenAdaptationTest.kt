@@ -86,6 +86,17 @@ class PhoneWideScreenAdaptationTest {
             reportedInsetPx = 107,
         ).first()
         assertEquals(EntryPixelRect(144, 927, 115, 126), nodeChars)
+
+        // Even when Android reports a slightly different DisplayCutout inset (e.g. 100 px on
+        // iQOO 12), the Unity safe-area inset (107 px) must still be evaluated first, alongside
+        // the reported inset and 0 px.
+        val insetsWhenCutoutDiffers = ReferenceSafeEdgeMapper.candidateInsets(
+            frameWidth = 2400,
+            frameHeight = 1080,
+            referenceSize = standard,
+            reportedInsetPx = 100,
+        )
+        assertEquals(listOf(107.0, 100.0, 0.0), insetsWhenCutoutDiffers)
     }
 
     @Test

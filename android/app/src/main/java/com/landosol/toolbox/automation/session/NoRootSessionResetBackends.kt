@@ -236,7 +236,7 @@ class AnchorTriggerSessionExpiryTerminator(
             taps++
             delay(triggerTapDelayMillis)
             val responseObserved = await(popupAfterTapTimeoutMillis) {
-                popupVisible() || synchronizedWithoutExpiry()
+                popupVisible() || synchronizedWithoutExpiry() || triggerAdvancedFrom(target)
             }
             popup = popupVisible()
             if (!responseObserved) continue
@@ -269,6 +269,12 @@ class AnchorTriggerSessionExpiryTerminator(
 
     override fun isSupported(): Boolean = available()
 
+    private fun triggerAdvancedFrom(previous: ScreenPoint): Boolean {
+        val next = triggerPoint() ?: return false
+        return kotlin.math.abs(next.x - previous.x) > TRIGGER_MOVE_THRESHOLD_PX ||
+            kotlin.math.abs(next.y - previous.y) > TRIGGER_MOVE_THRESHOLD_PX
+    }
+
     private suspend fun await(timeoutMillis: Long, probe: suspend () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMillis
         while (System.currentTimeMillis() < deadline) {
@@ -280,6 +286,7 @@ class AnchorTriggerSessionExpiryTerminator(
 
     private companion object {
         const val POLL_INTERVAL_MILLIS = 500L
+        const val TRIGGER_MOVE_THRESHOLD_PX = 16f
     }
 }
 

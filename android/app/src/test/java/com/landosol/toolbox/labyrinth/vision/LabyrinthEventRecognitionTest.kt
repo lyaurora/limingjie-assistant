@@ -82,6 +82,14 @@ class LabyrinthEventRecognitionTest {
         assertTrue(rects[0].left + rects[0].width < rects[1].left)
         assertEquals(326, mapper.ocrBounds(2, 1920, 1080)?.left)
         assertEquals(108, mapper.ocrBounds(2, 1920, 1080)?.top)
+
+        // On 20:9 wide screens (2400x1080), centered 16:9 dialog coordinates offset X by +240 px.
+        val wideRects = mapper.buttonRects(2, 2400, 1080)
+        assertEquals(2, wideRects.size)
+        assertEquals(240 + 529, wideRects[0].left)
+        assertEquals(240 + 1069, wideRects[1].left)
+        assertEquals(240 + 326, mapper.ocrBounds(2, 2400, 1080)?.left)
+        assertEquals(108, mapper.ocrBounds(2, 2400, 1080)?.top)
     }
 
     @Test

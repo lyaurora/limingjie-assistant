@@ -1,10 +1,14 @@
 package com.landosol.toolbox.automation.session
 
+import com.landosol.toolbox.automation.AutomationAction
 import com.landosol.toolbox.automation.AutomationMode
 import com.landosol.toolbox.automation.AutomationActionResult
 import com.landosol.toolbox.automation.AutomationSessionId
 import com.landosol.toolbox.automation.AutomationSessionManager
 import com.landosol.toolbox.automation.AutomationSessionStartResult
+import com.landosol.toolbox.automation.CoordinateMapper
+import com.landosol.toolbox.automation.PixelRect
+import com.landosol.toolbox.automation.ScreenPoint
 import com.landosol.toolbox.automation.SessionBoundActionExecutor
 import com.landosol.toolbox.automation.capture.CaptureFrameBus
 import com.landosol.toolbox.automation.capture.CaptureFrameRegistrationResult
@@ -15,15 +19,18 @@ import com.landosol.toolbox.automation.overlay.AutomationOverlayPresentation
 import com.landosol.toolbox.automation.overlay.AutomationOverlaySessionHandler
 import com.landosol.toolbox.labyrinth.LabyrinthEntryActionDecision
 import com.landosol.toolbox.labyrinth.LabyrinthEntryActionPlanner
+import com.landosol.toolbox.labyrinth.vision.EntryAnchorId
 import com.landosol.toolbox.labyrinth.vision.LabyrinthEntryFrameResult
 import com.landosol.toolbox.labyrinth.vision.LabyrinthEntryPageState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -63,6 +70,7 @@ enum class GameSessionResetReadyDecision { HOLD_FOR_TERMINATION, READY, CONTINUE
  */
 internal fun gameSessionResetSkipsTermination(page: LabyrinthEntryPageState): Boolean = page in setOf(
     LabyrinthEntryPageState.TITLE_WAITING_TAP,
+    LabyrinthEntryPageState.GAME_LOADING_PROGRESS,
     LabyrinthEntryPageState.PRE_HOME_DATA_LOADING,
     LabyrinthEntryPageState.HOME_ANNOUNCEMENT,
     LabyrinthEntryPageState.HOME,
@@ -100,8 +108,10 @@ internal fun gameSessionResetSkipsTermination(
 internal fun gameSessionResetReadyDecision(
     stage: GameSessionResetStage,
     pageState: LabyrinthEntryPageState,
+    awaitingTitleAfterReconnect: Boolean = false,
 ): GameSessionResetReadyDecision {
     if (
+        (awaitingTitleAfterReconnect && pageState != LabyrinthEntryPageState.TITLE_WAITING_TAP) ||
         stage == GameSessionResetStage.PENDING ||
         stage == GameSessionResetStage.TERMINATING ||
         stage == GameSessionResetStage.RELAUNCHING
@@ -118,6 +128,22 @@ internal fun gameSessionResetReadyDecision(
         GameSessionResetReadyDecision.CONTINUE
     }
 }
+
+internal fun gameSessionResetAllowsReconnectRecovery(
+    stage: GameSessionResetStage,
+    backendKind: ClientTerminationKind,
+    block: SessionBlockKind,
+    hasColdStartGate: Boolean,
+): Boolean =
+    backendKind == ClientTerminationKind.SESSION_EXPIRY &&
+        !hasColdStartGate &&
+        block == SessionBlockKind.RECONNECT_PROMPTED &&
+        stage in setOf(
+            GameSessionResetStage.WAITING_LOGIN,
+            GameSessionResetStage.NAVIGATING_HOME,
+            GameSessionResetStage.NAVIGATING_ADVENTURE,
+            GameSessionResetStage.NAVIGATING_DAWN_REALM,
+        )
 
 /**
  * 会话重置编排：保存本局结果 → 关闭客户端 → 重启 → 等登录 → 主页 → 冒险 →
@@ -143,6 +169,8 @@ class GameSessionResetWorkflow(
     /** Channel SDK login dialogs (九游) recognised through accessibility, not frames. */
     private val channelPrompts: ChannelLoginPromptAssistant? = null,
     private val configurationGate: com.landosol.toolbox.automation.TaskConfigurationGate = com.landosol.toolbox.automation.TaskConfigurationGate(),
+    /** Optional hook invoked at the start of each reset session (e.g. to clear stale frame trackers). */
+    private val onResetStart: () -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -152,7 +180,10 @@ class GameSessionResetWorkflow(
 
     @Volatile
     private var activeSessionId: AutomationSessionId? = null
+    @Volatile
+    private var resetFlowJob: Job? = null
     private var lease: com.landosol.toolbox.automation.capture.CaptureFrameConsumerLease? = null
+    @Volatile
     private var stage: GameSessionResetStage = GameSessionResetStage.PENDING
     private var stableStageFrames = 0
     private var lastStageChangeAt = Long.MIN_VALUE
@@ -190,6 +221,15 @@ class GameSessionResetWorkflow(
     @Volatile
     private var coldStartGate: ColdStartTitleGate? = null
 
+    @Volatile
+    private var reconnectConfirmAttempts = 0
+
+    @Volatile
+    private var lastReconnectConfirmAt = Long.MIN_VALUE
+
+    @Volatile
+    private var awaitingTitleAfterReconnect = false
+
     init {
         require(totalTimeoutMillis > 0)
     }
@@ -219,18 +259,18 @@ class GameSessionResetWorkflow(
         activeSessionId?.let { return GameSessionResetStartResult.AlreadyRunning(it) }
         if (!captureActive()) {
             val reason = "请先在权限中心开启屏幕捕获"
-            _state.value = _state.value.copy(status = GameSessionResetStatus.ERROR, message = reason)
+            _state.update { current -> current.copy(status = GameSessionResetStatus.ERROR, message = reason) }
             return GameSessionResetStartResult.Blocked(reason)
         }
         if (!backend.isSupported()) {
             val reason = "当前设备没有可用的客户端终止策略"
-            _state.value = _state.value.copy(status = GameSessionResetStatus.ERROR, message = reason)
+            _state.update { current -> current.copy(status = GameSessionResetStatus.ERROR, message = reason) }
             return GameSessionResetStartResult.Blocked(reason)
         }
         val session = when (val started = sessionManager.start(AutomationMode.SESSION_RESET, dryRun = false)) {
             is AutomationSessionStartResult.AlreadyRunning -> {
                 val reason = "已有${started.session.mode.name}任务运行"
-                _state.value = _state.value.copy(status = GameSessionResetStatus.ERROR, message = reason)
+                _state.update { current -> current.copy(status = GameSessionResetStatus.ERROR, message = reason) }
                 return GameSessionResetStartResult.Blocked(reason)
             }
             is AutomationSessionStartResult.Started -> started.session
@@ -238,13 +278,13 @@ class GameSessionResetWorkflow(
         val processor = runCatching(processorFactory).getOrElse { error ->
             sessionManager.stop(session.id)
             val reason = "加载入口识别模板失败：${error.message ?: "未知错误"}"
-            _state.value = _state.value.copy(status = GameSessionResetStatus.ERROR, message = reason)
+            _state.update { current -> current.copy(status = GameSessionResetStatus.ERROR, message = reason) }
             return GameSessionResetStartResult.Blocked(reason)
         }
         val entryPlanner = runCatching(entryActionPlannerFactory).getOrElse { error ->
             sessionManager.stop(session.id)
             val reason = "初始化入口动作规划器失败：${error.message ?: "未知错误"}"
-            _state.value = _state.value.copy(status = GameSessionResetStatus.ERROR, message = reason)
+            _state.update { current -> current.copy(status = GameSessionResetStatus.ERROR, message = reason) }
             return GameSessionResetStartResult.Blocked(reason)
         }.also { planner ->
             planner.start(clock())
@@ -255,7 +295,7 @@ class GameSessionResetWorkflow(
         if (registration is CaptureFrameRegistrationResult.Busy) {
             sessionManager.stop(session.id)
             val reason = "截图帧正在由${registration.owner}使用"
-            _state.value = _state.value.copy(status = GameSessionResetStatus.ERROR, message = reason)
+            _state.update { current -> current.copy(status = GameSessionResetStatus.ERROR, message = reason) }
             return GameSessionResetStartResult.Blocked(reason)
         }
         lease = (registration as CaptureFrameRegistrationResult.Registered).lease
@@ -270,6 +310,10 @@ class GameSessionResetWorkflow(
         lastChannelPromptPollAt = Long.MIN_VALUE
         channelPrompts?.reset()
         coldStartGate = if (clientHardClosed) ColdStartTitleGate() else null
+        reconnectConfirmAttempts = 0
+        lastReconnectConfirmAt = Long.MIN_VALUE
+        awaitingTitleAfterReconnect = false
+        onResetStart()
         _state.value = GameSessionResetState(
             status = GameSessionResetStatus.RUNNING,
             sessionId = session.id,
@@ -292,17 +336,18 @@ class GameSessionResetWorkflow(
             activeSessionId = null
             sessionManager.stop(session.id)
             val reason = "任务控制通知不可用或已有任务占用，请检查通知权限与频道"
-            _state.value = _state.value.copy(
+            _state.update { current -> current.copy(
                 status = GameSessionResetStatus.ERROR,
                 sessionId = null,
                 message = reason,
-            )
+            ) }
             return GameSessionResetStartResult.Blocked(reason)
         }
-        actionScope.launch {
+        resetFlowJob = actionScope.launch {
             runResetFlow(
                 sessionId = session.id,
                 saveRoundResult = saveRoundResult,
+                entryPlanner = entryPlanner,
                 clientHardClosed = clientHardClosed,
             )
         }
@@ -312,10 +357,10 @@ class GameSessionResetWorkflow(
     suspend fun setPaused(paused: Boolean): Boolean = mutex.withLock {
         val sessionId = activeSessionId ?: return false
         if (!sessionManager.setPaused(sessionId, paused)) return false
-        _state.value = _state.value.copy(
+        _state.update { current -> current.copy(
             paused = paused,
             message = if (paused) "会话重置已暂停" else "会话重置已继续",
-        )
+        ) }
         overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
         true
     }
@@ -323,16 +368,20 @@ class GameSessionResetWorkflow(
     suspend fun stop(reason: String = "用户停止会话重置"): Boolean = mutex.withLock {
         val sessionId = activeSessionId ?: return false
         activeSessionId = null
+        stage = GameSessionResetStage.FAILED
+        resetFlowJob?.cancel()
+        resetFlowJob = null
         inFlight.set(false)
         lease?.let(CaptureFrameBus::unregister)
         lease = null
         val stopped = sessionManager.stop(sessionId)
         overlayCoordinator.detach(sessionId)
-        _state.value = _state.value.copy(
+        _state.update { current -> current.copy(
             status = GameSessionResetStatus.STOPPED,
             sessionId = null,
+            stage = stage,
             message = reason,
-        )
+        ) }
         stopped
     }
 
@@ -350,6 +399,7 @@ class GameSessionResetWorkflow(
     private suspend fun runResetFlow(
         sessionId: AutomationSessionId,
         saveRoundResult: suspend () -> Unit,
+        entryPlanner: LabyrinthEntryActionPlanner,
         clientHardClosed: Boolean = false,
     ) {
         val outcome = runCatching {
@@ -429,6 +479,7 @@ class GameSessionResetWorkflow(
                 }
 
                 // 4-7. 入口规划器根据识别帧实际点击：标题 → 公告 → 主页 → 冒险 → 黎明界。
+                entryPlanner.start(clock())
                 transitionTo(sessionId, GameSessionResetStage.WAITING_LOGIN, "等待登录完成")
                 awaitStageReached(sessionId, GameSessionResetStage.READY_FOR_NEXT_ROUND)
             }
@@ -453,11 +504,17 @@ class GameSessionResetWorkflow(
             )
         } else {
             val error = outcome.exceptionOrNull()
+            val rawReason = error?.message?.takeIf(String::isNotBlank) ?: "未知错误"
+            val failureMessage = if (rawReason.startsWith("会话重置失败")) {
+                rawReason
+            } else {
+                "会话重置失败：$rawReason"
+            }
             finishFlow(
                 sessionId = sessionId,
                 status = GameSessionResetStatus.ERROR,
                 terminalStage = GameSessionResetStage.FAILED,
-                message = "会话重置失败：${error?.message ?: "未知错误"}",
+                message = failureMessage,
             )
         }
     }
@@ -502,7 +559,9 @@ class GameSessionResetWorkflow(
                 // the total timeout (for example a rotation that outlasted the capture grace).
                 error(CaptureStateRegistry.lastStopReason() ?: "屏幕捕获已停止，请重新授权")
             }
-            if (stage == GameSessionResetStage.FAILED) error("会话重置失败")
+            if (stage == GameSessionResetStage.FAILED) {
+                error(_state.value.message?.takeIf(String::isNotBlank) ?: "会话重置失败")
+            }
             if (stage == GameSessionResetStage.SESSION_BLOCKED) {
                 onBlocked(sessionId, _state.value.lastBlock)
                 error("会话被阻塞：${_state.value.lastBlock}")
@@ -536,12 +595,12 @@ class GameSessionResetWorkflow(
                     setMessage("渠道登录界面：${step.label}，确认中")
                 }
                 is ChannelPromptStep.Activated -> {
+                    if (activeSessionId != sessionId) return
                     channelPromptVisibleUntil = now + CHANNEL_PROMPT_HOLD_MILLIS
-                    val current = _state.value
-                    _state.value = current.copy(
+                    _state.update { current -> current.copy(
                         actionCount = current.actionCount + 1,
                         message = "渠道登录界面：${step.label}，已点击",
-                    )
+                    ) }
                     overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
                 }
                 is ChannelPromptStep.Exhausted -> markFailed(sessionId, step.reason)
@@ -557,7 +616,7 @@ class GameSessionResetWorkflow(
         entryPlanner: LabyrinthEntryActionPlanner,
         frame: CapturedFrame,
     ) {
-        if (activeSessionId != sessionId || _state.value.paused) {
+        if (activeSessionId != sessionId || _state.value.paused || isTerminalStage(stage)) {
             recycle(frame)
             return
         }
@@ -567,13 +626,12 @@ class GameSessionResetWorkflow(
         }
         runCatching { processor(frame) }
             .onSuccess { result ->
-                if (activeSessionId != sessionId) return@onSuccess
+                if (activeSessionId != sessionId || isTerminalStage(stage)) return@onSuccess
                 val block = blockClassifier(result)
-                val current = _state.value
-                _state.value = current.copy(
-                    frameCount = current.frameCount + 1,
-                    lastBlock = block,
-                )
+                _state.update { current ->
+                    if (activeSessionId != sessionId || isTerminalStage(stage)) current
+                    else current.copy(frameCount = current.frameCount + 1, lastBlock = block)
+                }
                 debugFramePublisher?.let { publish ->
                     runCatching { publish(frame, _state.value, result, buildOverlayPresentation(sessionId)) }
                 }
@@ -588,7 +646,7 @@ class GameSessionResetWorkflow(
             }
             .onFailure { error ->
                 if (activeSessionId == sessionId) {
-                    _state.value = _state.value.copy(message = "识别失败：${error.message ?: "未知错误"}")
+                    _state.update { current -> current.copy(message = "识别失败：${error.message ?: "未知错误"}") }
                 }
             }
             .also { recycle(frame) }
@@ -605,41 +663,125 @@ class GameSessionResetWorkflow(
         if (!inFlight.compareAndSet(false, true)) return
         actionScope.launch {
             try {
+                if (activeSessionId != sessionId || isTerminalStage(stage)) return@launch
                 if (clock() < channelPromptVisibleUntil) {
                     // A white SDK dialog can also score as a session prompt; neither the block
                     // classifier nor the entry planner may act on it while the poll owns it.
                     return@launch
                 }
                 val expectedExpiryPopup =
-                    stage == GameSessionResetStage.TERMINATING &&
-                        backend.kind == ClientTerminationKind.SESSION_EXPIRY
+                    backend.kind == ClientTerminationKind.SESSION_EXPIRY && (
+                        stage == GameSessionResetStage.TERMINATING ||
+                            (stage == GameSessionResetStage.PENDING &&
+                                coldStartGate == null &&
+                                block == SessionBlockKind.RECONNECT_PROMPTED)
+                        )
+                val canRecoverReconnect = gameSessionResetAllowsReconnectRecovery(
+                    stage = stage,
+                    backendKind = backend.kind,
+                    block = block,
+                    hasColdStartGate = coldStartGate != null,
+                )
+                if (canRecoverReconnect) {
+                    if (!presence.isGameForeground()) {
+                        _state.update { current -> current.copy(message = "等待公主连结回到前台") }
+                        return@launch
+                    }
+                    val executor = actionExecutor
+                    if (executor != null && reconnectConfirmAttempts < MAX_RECONNECT_CONFIRM_ATTEMPTS) {
+                        val now = clock()
+                        if (
+                            lastReconnectConfirmAt != Long.MIN_VALUE &&
+                            now - lastReconnectConfirmAt < RECONNECT_CONFIRM_INTERVAL_MILLIS
+                        ) {
+                            _state.update { current -> current.copy(message = "已点击返回标题，等待返回标题页") }
+                            return@launch
+                        }
+                        val targetPoint = result.anchorMatches[EntryAnchorId.SESSION_RETURN_TITLE]
+                            ?.takeIf { it.score >= RECONNECT_RETURN_TITLE_MIN_SCORE }
+                            ?.rect
+                            ?.let { rect ->
+                                ScreenPoint(
+                                    x = rect.left + rect.width / 2f,
+                                    y = rect.top + rect.height / 2f,
+                                )
+                            }
+                            ?: if (frameWidth > 0 && frameHeight > 0) {
+                                CoordinateMapper().createMapping(
+                                    PixelRect(0f, 0f, frameWidth.toFloat(), frameHeight.toFloat()),
+                                ).toScreen(SESSION_RETURN_TITLE_POINT)
+                            } else {
+                                null
+                            }
+                        if (targetPoint != null) {
+                            when (val executed = executor.execute(sessionId, AutomationAction.Tap(targetPoint))) {
+                                is AutomationActionResult.Executed,
+                                is AutomationActionResult.DryRun,
+                                -> {
+                                    if (activeSessionId != sessionId || isTerminalStage(stage)) return@launch
+                                    reconnectConfirmAttempts++
+                                    lastReconnectConfirmAt = now
+                                    awaitingTitleAfterReconnect = true
+                                    entryPlanner.start(now)
+                                    stage = GameSessionResetStage.WAITING_LOGIN
+                                    _state.update { current -> current.copy(
+                                        stage = GameSessionResetStage.WAITING_LOGIN,
+                                        actionCount = current.actionCount + 1,
+                                        message = "检测到旧会话失效弹窗，已点击返回标题",
+                                    ) }
+                                    overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
+                                    return@launch
+                                }
+                                is AutomationActionResult.Rejected -> {
+                                    markFailed(sessionId, "动作被拒绝：${executed.reason}")
+                                    return@launch
+                                }
+                                AutomationActionResult.StaleSession -> {
+                                    markFailed(sessionId, "动作会话已失效")
+                                    return@launch
+                                }
+                                AutomationActionResult.Paused -> {
+                                    _state.update { current -> current.copy(message = "会话重置已暂停") }
+                                    return@launch
+                                }
+                            }
+                        }
+                    }
+                }
                 if (block != SessionBlockKind.NONE && !expectedExpiryPopup) {
                     stage = GameSessionResetStage.SESSION_BLOCKED
                     // A session prompt before the title of a hard-closed client most likely means
                     // the old process is still there and just met 6002.
                     val beforeColdStartTitle = coldStartGate?.titleSeen == false
-                    _state.value = _state.value.copy(
+                    _state.update { current -> current.copy(
                         stage = GameSessionResetStage.SESSION_BLOCKED,
                         message = if (beforeColdStartTitle) {
                             "会话被阻塞：$block（冷启动尚未出现标题页，可能大退未生效、游戏进程仍在）"
                         } else {
                             "会话被阻塞：$block"
                         },
-                    )
+                    ) }
                     onBlocked(sessionId, block)
                     return@launch
                 }
                 if (!presence.isGameForeground()) {
-                    _state.value = _state.value.copy(message = "等待公主连结回到前台")
+                    _state.update { current -> current.copy(message = "等待公主连结回到前台") }
                     return@launch
                 }
 
                 val pageState = result.observation.state
+                if (stage == GameSessionResetStage.PENDING && expectedExpiryPopup && block != SessionBlockKind.NONE) {
+                    // An expiry popup is already visible at reset start; keep lastObservedPage on
+                    // UNKNOWN so runResetFlow hands straight to TERMINATING instead of skipping it.
+                    clientObserved = true
+                    _state.update { current -> current.copy(message = "检测到旧会话失效弹窗，准备点击返回标题") }
+                    return@launch
+                }
                 lastObservedPage = pageState
                 clientObserved = true
                 if (stage == GameSessionResetStage.PENDING) {
                     // The flow is still deciding whether termination is needed; look, never act.
-                    _state.value = _state.value.copy(message = "识别客户端当前页面：${pageState.name}")
+                    _state.update { current -> current.copy(message = "识别客户端当前页面：${pageState.name}") }
                     return@launch
                 }
                 coldStartGate?.let { gate ->
@@ -648,7 +790,7 @@ class GameSessionResetWorkflow(
                         ColdStartVerdict.PENDING -> if (pageState != LabyrinthEntryPageState.UNKNOWN &&
                             pageState != LabyrinthEntryPageState.GAME_LOADING_PROGRESS
                         ) {
-                            _state.value = _state.value.copy(message = "确认冷启动：等待标题页（当前 ${pageState.name}）")
+                            _state.update { current -> current.copy(message = "确认冷启动：等待标题页（当前 ${pageState.name}）") }
                             return@launch
                         }
                         ColdStartVerdict.CLIENT_SURVIVED -> {
@@ -665,9 +807,18 @@ class GameSessionResetWorkflow(
                 // screen is by definition the *old* labyrinth home; recognising it as "ready" here
                 // would let the entry planner tap 出发 on stale state. Only frames observed after
                 // the flow has moved into the login/navigation phase may complete the reset.
-                when (gameSessionResetReadyDecision(stage, pageState)) {
+                if (pageState == LabyrinthEntryPageState.TITLE_WAITING_TAP) {
+                    awaitingTitleAfterReconnect = false
+                }
+                when (gameSessionResetReadyDecision(stage, pageState, awaitingTitleAfterReconnect)) {
                     GameSessionResetReadyDecision.HOLD_FOR_TERMINATION -> {
-                        _state.value = _state.value.copy(message = "等待旧会话失效（当前页面 ${pageState.name}）")
+                        _state.update { current -> current.copy(
+                            message = if (awaitingTitleAfterReconnect) {
+                                "已点击返回标题，等待标题页"
+                            } else {
+                                "等待旧会话失效（当前页面 ${pageState.name}）"
+                            },
+                        ) }
                         return@launch
                     }
                     GameSessionResetReadyDecision.READY -> {
@@ -705,11 +856,11 @@ class GameSessionResetWorkflow(
                             is AutomationActionResult.Executed,
                             is AutomationActionResult.DryRun,
                             -> {
-                                val current = _state.value
-                                _state.value = current.copy(
+                                if (activeSessionId != sessionId || isTerminalStage(stage)) return@launch
+                                _state.update { current -> current.copy(
                                     actionCount = current.actionCount + 1,
                                     message = decision.label,
-                                )
+                                ) }
                                 overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
                             }
                             is AutomationActionResult.Rejected ->
@@ -717,12 +868,12 @@ class GameSessionResetWorkflow(
                             AutomationActionResult.StaleSession ->
                                 markFailed(sessionId, "动作会话已失效")
                             AutomationActionResult.Paused ->
-                                _state.value = _state.value.copy(message = "会话重置已暂停")
+                                _state.update { current -> current.copy(message = "会话重置已暂停") }
                         }
                     }
                     is LabyrinthEntryActionDecision.Wait -> {
                         stableStageFrames++
-                        _state.value = _state.value.copy(message = decision.reason)
+                        _state.update { current -> current.copy(message = decision.reason) }
                     }
                     is LabyrinthEntryActionDecision.Complete ->
                         markReady(sessionId, decision.reason)
@@ -748,25 +899,36 @@ class GameSessionResetWorkflow(
             stage = next
             stableStageFrames = 0
             lastStageChangeAt = clock()
-            _state.value = _state.value.copy(stage = next)
+            _state.update { current -> current.copy(stage = next) }
         }
     }
 
+    private fun isTerminalStage(candidate: GameSessionResetStage): Boolean =
+        candidate == GameSessionResetStage.READY_FOR_NEXT_ROUND ||
+            candidate == GameSessionResetStage.FAILED ||
+            candidate == GameSessionResetStage.SESSION_BLOCKED
+
     private fun markReady(sessionId: AutomationSessionId, message: String) {
+        if (activeSessionId != sessionId) return
         stage = GameSessionResetStage.READY_FOR_NEXT_ROUND
-        _state.value = _state.value.copy(
-            stage = GameSessionResetStage.READY_FOR_NEXT_ROUND,
-            message = message,
-        )
+        _state.update { current ->
+            if (current.sessionId != sessionId) current
+            else current.copy(
+                stage = GameSessionResetStage.READY_FOR_NEXT_ROUND,
+                lastBlock = SessionBlockKind.NONE,
+                message = message,
+            )
+        }
         overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
     }
 
     private fun markFailed(sessionId: AutomationSessionId, message: String) {
+        if (activeSessionId != sessionId) return
         stage = GameSessionResetStage.FAILED
-        _state.value = _state.value.copy(
-            stage = GameSessionResetStage.FAILED,
-            message = message,
-        )
+        _state.update { current ->
+            if (current.sessionId != sessionId) current
+            else current.copy(stage = GameSessionResetStage.FAILED, message = message)
+        }
         overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
     }
 
@@ -775,15 +937,17 @@ class GameSessionResetWorkflow(
         stage: GameSessionResetStage,
         message: String,
     ) {
+        if (activeSessionId != sessionId) return
         this.stage = stage
         stableStageFrames = 0
         lastStageChangeAt = clock()
-        _state.value = _state.value.copy(stage = stage, message = message)
+        _state.update { current -> current.copy(stage = stage, message = message) }
         overlayCoordinator.update(sessionId, buildOverlayPresentation(sessionId))
     }
 
     private fun setMessage(message: String) {
-        _state.value = _state.value.copy(message = message)
+        if (activeSessionId == null) return
+        _state.update { current -> current.copy(message = message) }
     }
 
     private suspend fun finishFlow(
@@ -794,18 +958,19 @@ class GameSessionResetWorkflow(
     ) = mutex.withLock {
         if (activeSessionId != sessionId) return@withLock
         activeSessionId = null
+        resetFlowJob = null
         inFlight.set(false)
         lease?.let(CaptureFrameBus::unregister)
         lease = null
         sessionManager.stop(sessionId)
         overlayCoordinator.detach(sessionId)
         stage = terminalStage
-        _state.value = _state.value.copy(
+        _state.update { current -> current.copy(
             status = status,
             sessionId = null,
             stage = terminalStage,
             message = message,
-        )
+        ) }
     }
 
     private fun buildOverlayPresentation(sessionId: AutomationSessionId): AutomationOverlayPresentation {
@@ -842,11 +1007,12 @@ class GameSessionResetWorkflow(
         /** How long the PENDING peek waits for a recognised page before defaulting to termination. */
         const val PAGE_PEEK_TIMEOUT_MILLIS = 6_000L
 
-/**
- * How long a round waits for the client to reach the foreground before deciding there is no
- * session to invalidate. Long enough to cover a cold start, well inside the flow's total budget.
- */
-const val CLIENT_PRESENCE_TIMEOUT_MILLIS = 20_000L
+        /** How long a round waits for the client to reach the foreground before deciding it is absent. */
+        const val CLIENT_PRESENCE_TIMEOUT_MILLIS = 20_000L
         const val DEFAULT_TOTAL_TIMEOUT_MILLIS = 180_000L
+        const val MAX_RECONNECT_CONFIRM_ATTEMPTS = 4
+        const val RECONNECT_CONFIRM_INTERVAL_MILLIS = 1_500L
+        const val RECONNECT_RETURN_TITLE_MIN_SCORE = 0.45
+        val SESSION_RETURN_TITLE_POINT = ScreenPoint(961f, 739f)
     }
 }

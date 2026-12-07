@@ -284,6 +284,63 @@ class LabyrinthEntryActionPlannerTest {
     }
 
     @Test
+    fun `opening feedback accepts the tapped slot turning selected even when dimmed identity loses trust`() {
+        val planner = LabyrinthEntryActionPlanner(
+            LabyrinthEntryActionPlannerConfig(
+                stableFrames = 1,
+                characterSelectionClickIntervalMillis = 1L,
+                openingSelectionFeedbackTimeoutMillis = 100L,
+                openingSelectionFeedbackStableFrames = 2,
+                requireConfiguredOpeningRoster = true,
+            ),
+        )
+        planner.configureOpeningRoster(1)
+        val selecting = scores(
+            EntryAnchorId.SELECTION_COUNT_NONE to 0.90,
+            EntryAnchorId.SELECTION_COUNT_COMPLETE to 0.10,
+            EntryAnchorId.INVITE_DISABLED to 0.91,
+            EntryAnchorId.INVITE_ENABLED to 0.12,
+        )
+        val before = listOf(
+            openingMatch("1075", "贪吃佩可(夏日)", 200),
+            openingMatch("1351", "雪菲(夏日)", 400),
+            openingMatch("1059", "可可萝", 600),
+        )
+        val afterDimmed = listOf(
+            LabyrinthBattleCharacterMatch(
+                slotId = "opening-1075",
+                characterId = null,
+                displayName = null,
+                iconVariant = null,
+                confidence = 0.51,
+                screenRect = EntryPixelRect(200, 300, 100, 100),
+                selected = true,
+                trusted = false,
+                rivalMargin = 0.004,
+                suspectedCharacterId = "9999",
+                suspectedDisplayName = "贪吃佩可(夏日)",
+            ),
+            openingMatch("1351", "雪菲(夏日)", 400),
+            openingMatch("1059", "可可萝", 600),
+        )
+        val stable = openingViewport(position = 0.75)
+
+        val first = planner.decide(
+            state = LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION,
+            frameWidth = 1920, frameHeight = 1080, nowMillis = 0L,
+            anchorScores = selecting, openingCharacterMatches = before, openingCharacterSelection = stable,
+        )
+        assertTrue("$first", first is LabyrinthEntryActionDecision.Execute)
+        val second = planner.decide(
+            state = LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION,
+            frameWidth = 1920, frameHeight = 1080, nowMillis = 10L,
+            anchorScores = selecting, openingCharacterMatches = afterDimmed, openingCharacterSelection = stable,
+        )
+        assertTrue("$second", second is LabyrinthEntryActionDecision.Execute)
+        assertTrue((second as LabyrinthEntryActionDecision.Execute).label.contains("2/3"))
+    }
+
+    @Test
     fun `configured opening roster invites only after the exact three targets are visibly selected`() {
         val planner = LabyrinthEntryActionPlanner(
             LabyrinthEntryActionPlannerConfig(
@@ -330,6 +387,57 @@ class LabyrinthEntryActionPlannerTest {
         ) as LabyrinthEntryActionDecision.Execute
 
         assertEquals(LabyrinthEntryActionKind.INVITE_INITIAL_CHARACTERS, invite.kind)
+    }
+
+    @Test
+    fun `invite brightness disambiguates nearly identical enabled and disabled template scores`() {
+        val config = LabyrinthEntryActionPlannerConfig(stableFrames = 1, manualCharacterSelection = true)
+        val ambiguous = scores(
+            EntryAnchorId.SELECTION_COUNT_NONE to 0.96,
+            EntryAnchorId.SELECTION_COUNT_COMPLETE to 0.95,
+            EntryAnchorId.INVITE_DISABLED to 0.97,
+            EntryAnchorId.INVITE_ENABLED to 0.96,
+        )
+        fun decide(enabled: Boolean, anchors: LabyrinthAnchorScores = ambiguous) = LabyrinthEntryActionPlanner(config).decide(
+            state = LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION,
+            frameWidth = 2400, frameHeight = 1080, nowMillis = 0L,
+            anchorScores = anchors, openingInviteEnabled = enabled,
+        )
+        assertTrue(decide(false, scores(
+            EntryAnchorId.SELECTION_COUNT_COMPLETE to 0.98,
+            EntryAnchorId.INVITE_ENABLED to 0.98,
+        )) is LabyrinthEntryActionDecision.Wait)
+        assertEquals(
+            LabyrinthEntryActionKind.INVITE_INITIAL_CHARACTERS,
+            (decide(true) as LabyrinthEntryActionDecision.Execute).kind,
+        )
+    }
+
+    @Test
+    fun `an ignored invite tap is retried only on the ready selection page and within its limit`() {
+        val planner = LabyrinthEntryActionPlanner(
+            LabyrinthEntryActionPlannerConfig(
+                stableFrames = 1, manualCharacterSelection = true,
+                characterSelectionClickIntervalMillis = 10L, maxPageActionAttempts = 3,
+            ),
+        )
+        val ready = scores(
+            EntryAnchorId.SELECTION_COUNT_COMPLETE to 0.96,
+            EntryAnchorId.INVITE_ENABLED to 0.96,
+        )
+        fun decide(now: Long) = planner.decide(
+            state = LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION,
+            frameWidth = 2400, frameHeight = 1080, nowMillis = now,
+            anchorScores = ready, openingInviteEnabled = true,
+        )
+        for (now in listOf(0L, 10L, 20L)) {
+            assertEquals(
+                LabyrinthEntryActionKind.INVITE_INITIAL_CHARACTERS,
+                (decide(now) as LabyrinthEntryActionDecision.Execute).kind,
+            )
+            assertTrue(decide(now + 1L) is LabyrinthEntryActionDecision.Wait)
+        }
+        assertTrue(decide(30L) is LabyrinthEntryActionDecision.Stop)
     }
 
     @Test

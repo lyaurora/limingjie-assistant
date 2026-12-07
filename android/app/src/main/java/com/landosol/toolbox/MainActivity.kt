@@ -34,8 +34,10 @@ class MainActivity : ComponentActivity() {
             window.decorView.setOnApplyWindowInsetsListener { view, insets ->
                 insets.displayCutout?.let { cutout ->
                     val horizontalInset = maxOf(cutout.safeInsetLeft, cutout.safeInsetRight)
-                    if (horizontalInset > 0 && view.height > 0) {
-                        CaptureStateRegistry.updateActivityCutout(horizontalInset, view.height)
+                    val displayHeight = view.height.takeIf { it > 0 }
+                        ?: minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                    if (horizontalInset > 0 && displayHeight > 0) {
+                        CaptureStateRegistry.updateActivityCutout(horizontalInset, displayHeight)
                     }
                 }
                 view.onApplyWindowInsets(insets)

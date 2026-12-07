@@ -7,11 +7,15 @@ import com.landosol.toolbox.automation.PixelSize
 import com.landosol.toolbox.automation.ScreenPoint
 import com.landosol.toolbox.labyrinth.vision.EntryAnchorId
 import com.landosol.toolbox.labyrinth.vision.EntryAnchorMatch
+import com.landosol.toolbox.labyrinth.vision.EntryPixelRect
+import com.landosol.toolbox.labyrinth.vision.EntryReferenceSize
 import com.landosol.toolbox.labyrinth.vision.LabyrinthAnchorScores
 import com.landosol.toolbox.labyrinth.vision.LabyrinthBattleCharacterMatch
 import com.landosol.toolbox.labyrinth.vision.LabyrinthBattleTeamObservation
 import com.landosol.toolbox.labyrinth.vision.LabyrinthBattleTeamRecognitionState
 import com.landosol.toolbox.labyrinth.vision.LabyrinthEntryPageState
+import com.landosol.toolbox.labyrinth.vision.ReferenceSafeEdgeMapper
+import kotlin.math.abs
 
 data class LabyrinthEntryActionPlannerConfig(
     val stableFrames: Int = 2,
@@ -115,6 +119,7 @@ class LabyrinthEntryActionPlanner(
     private var selectedCharacterClicks = 0
     private var characterAcquisitionStartedAt = Long.MIN_VALUE
     private var characterAcquisitionClicks = 0
+    private var initialInviteAttempts = 0
     private var characterAcquisitionActive = false
     private var joinedPageDetected = false
     private var joinedCloseRequested = false
@@ -125,6 +130,8 @@ class LabyrinthEntryActionPlanner(
     private val selectedOpeningCharacterIds = linkedSetOf<String>()
     private var pendingOpeningCharacterId: String? = null
     private var pendingOpeningCharacterName: String? = null
+    private var pendingOpeningSlotId: String? = null
+    private var pendingOpeningScreenRect: EntryPixelRect? = null
     private var pendingOpeningCharacterClickedAt = Long.MIN_VALUE
     private var pendingOpeningStableFramesSeen = 0
     private var openingRosterScrollAttempts = 0
@@ -147,6 +154,7 @@ class LabyrinthEntryActionPlanner(
         selectedCharacterClicks = 0
         characterAcquisitionStartedAt = Long.MIN_VALUE
         characterAcquisitionClicks = 0
+        initialInviteAttempts = 0
         characterAcquisitionActive = false
         joinedPageDetected = false
         joinedCloseRequested = false
@@ -156,6 +164,8 @@ class LabyrinthEntryActionPlanner(
         selectedOpeningCharacterIds.clear()
         pendingOpeningCharacterId = null
         pendingOpeningCharacterName = null
+        pendingOpeningSlotId = null
+        pendingOpeningScreenRect = null
         pendingOpeningCharacterClickedAt = Long.MIN_VALUE
         pendingOpeningStableFramesSeen = 0
         openingRosterScrollAttempts = 0
@@ -171,6 +181,8 @@ class LabyrinthEntryActionPlanner(
         selectedOpeningCharacterIds.clear()
         pendingOpeningCharacterId = null
         pendingOpeningCharacterName = null
+        pendingOpeningSlotId = null
+        pendingOpeningScreenRect = null
         pendingOpeningCharacterClickedAt = Long.MIN_VALUE
         pendingOpeningStableFramesSeen = 0
         openingRosterScrollAttempts = 0
@@ -200,6 +212,7 @@ class LabyrinthEntryActionPlanner(
         anchorMatches: Map<String, EntryAnchorMatch> = emptyMap(),
         openingCharacterMatches: List<LabyrinthBattleCharacterMatch> = emptyList(),
         openingCharacterSelection: LabyrinthBattleTeamObservation? = null,
+        openingInviteEnabled: Boolean? = null,
     ): LabyrinthEntryActionDecision {
         if (startedAt == Long.MIN_VALUE) start(nowMillis)
         // 人工选人不应消耗入口总超时；选满后由程序确认邀请并继续角色获得流程。
@@ -229,7 +242,9 @@ class LabyrinthEntryActionPlanner(
             resumedExistingRun = true
         }
         if (characterAcquisitionActive) {
-            return planCharacterAcquisition(state, nowMillis, frameWidth, frameHeight)
+            return planCharacterAcquisition(
+                state, nowMillis, frameWidth, frameHeight, anchorScores, anchorMatches, openingInviteEnabled,
+            )
         }
         return when (state) {
             LabyrinthEntryPageState.TITLE_WAITING_TAP -> planPageAction(
@@ -257,6 +272,7 @@ class LabyrinthEntryActionPlanner(
 
             LabyrinthEntryPageState.HOME_ANNOUNCEMENT -> {
                 preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
                 planPageAction(
                     nowMillis,
                     frameWidth,
@@ -269,60 +285,85 @@ class LabyrinthEntryActionPlanner(
                 )
             }
 
-            LabyrinthEntryPageState.HOME -> planPageAction(
-                nowMillis,
-                frameWidth,
-                frameHeight,
-                LabyrinthEntryActionKind.OPEN_ADVENTURE,
-                "打开冒险",
-                HOME_ADVENTURE,
-                anchorMatches = anchorMatches,
-                anchorIds = listOf(EntryAnchorId.HOME_ADVENTURE),
-            )
+            LabyrinthEntryPageState.HOME -> {
+                preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
+                planPageAction(
+                    nowMillis,
+                    frameWidth,
+                    frameHeight,
+                    LabyrinthEntryActionKind.OPEN_ADVENTURE,
+                    "打开冒险",
+                    HOME_ADVENTURE,
+                    anchorMatches = anchorMatches,
+                    anchorIds = listOf(EntryAnchorId.HOME_ADVENTURE),
+                )
+            }
 
-            LabyrinthEntryPageState.ADVENTURE -> planPageAction(
-                nowMillis,
-                frameWidth,
-                frameHeight,
-                LabyrinthEntryActionKind.OPEN_DAWN_REALM,
-                "打开黎明界迷宫",
-                ADVENTURE_DAWN_REALM,
-                anchorMatches = anchorMatches,
-                anchorIds = listOf(EntryAnchorId.LABYRINTH_ENTRY),
-            )
+            LabyrinthEntryPageState.ADVENTURE -> {
+                preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
+                planPageAction(
+                    nowMillis,
+                    frameWidth,
+                    frameHeight,
+                    LabyrinthEntryActionKind.OPEN_DAWN_REALM,
+                    "打开黎明界迷宫",
+                    ADVENTURE_DAWN_REALM,
+                    anchorMatches = anchorMatches,
+                    anchorIds = listOf(EntryAnchorId.LABYRINTH_ENTRY),
+                    rightEdgeFallback = true,
+                )
+            }
 
-            LabyrinthEntryPageState.DAWN_REALM_HOME_IDLE -> planPageAction(
-                nowMillis,
-                frameWidth,
-                frameHeight,
-                LabyrinthEntryActionKind.START_DAWN_REALM,
-                "点击出发",
-                DAWN_REALM_START,
-                config.dawnRealmActionIntervalMillis,
-                anchorMatches = anchorMatches,
-                anchorIds = listOf(EntryAnchorId.DAWN_START, EntryAnchorId.DAWN_START_STANDARD),
-            )
+            LabyrinthEntryPageState.DAWN_REALM_HOME_IDLE -> {
+                preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
+                planPageAction(
+                    nowMillis,
+                    frameWidth,
+                    frameHeight,
+                    LabyrinthEntryActionKind.START_DAWN_REALM,
+                    "点击出发",
+                    DAWN_REALM_START,
+                    config.dawnRealmActionIntervalMillis,
+                    anchorMatches = anchorMatches,
+                    anchorIds = listOf(EntryAnchorId.DAWN_START, EntryAnchorId.DAWN_START_STANDARD),
+                    rightEdgeFallback = true,
+                )
+            }
 
-            LabyrinthEntryPageState.DAWN_REALM_HOME_ACTIVE -> planPageAction(
-                nowMillis,
-                frameWidth,
-                frameHeight,
-                LabyrinthEntryActionKind.RESUME_DAWN_REALM,
-                "继续当前黎明界挑战",
-                DAWN_REALM_START,
-                config.dawnRealmActionIntervalMillis,
-                anchorMatches = anchorMatches,
-                anchorIds = listOf(EntryAnchorId.DAWN_START, EntryAnchorId.DAWN_START_STANDARD),
-            )
+            LabyrinthEntryPageState.DAWN_REALM_HOME_ACTIVE -> {
+                preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
+                planPageAction(
+                    nowMillis,
+                    frameWidth,
+                    frameHeight,
+                    LabyrinthEntryActionKind.RESUME_DAWN_REALM,
+                    "继续当前黎明界挑战",
+                    DAWN_REALM_START,
+                    config.dawnRealmActionIntervalMillis,
+                    anchorMatches = anchorMatches,
+                    anchorIds = listOf(EntryAnchorId.DAWN_START, EntryAnchorId.DAWN_START_STANDARD),
+                    rightEdgeFallback = true,
+                )
+            }
 
-            LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION -> planInitialCharacterSelection(
-                anchorScores = anchorScores,
-                nowMillis = nowMillis,
-                frameWidth = frameWidth,
-                frameHeight = frameHeight,
-                openingCharacterMatches = openingCharacterMatches,
-                openingCharacterSelection = openingCharacterSelection,
-            )
+            LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION -> {
+                preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
+                planInitialCharacterSelection(
+                    anchorScores = anchorScores,
+                    nowMillis = nowMillis,
+                    frameWidth = frameWidth,
+                    frameHeight = frameHeight,
+                    openingCharacterMatches = openingCharacterMatches,
+                    openingCharacterSelection = openingCharacterSelection,
+                    openingInviteEnabled = openingInviteEnabled,
+                    anchorMatches = anchorMatches,
+                )
+            }
 
             LabyrinthEntryPageState.CHARACTER_JOINED -> {
                 if (!config.manualCharacterSelection) {
@@ -375,7 +416,9 @@ class LabyrinthEntryActionPlanner(
             LabyrinthEntryPageState.NODE_MAP_VIEW ->
                 LabyrinthEntryActionDecision.Wait("当前为查看地图浏览态，等待返回可操作页面")
 
-            LabyrinthEntryPageState.NODE_SELECTION ->
+            LabyrinthEntryPageState.NODE_SELECTION -> {
+                preAnnouncementStartedAt = Long.MIN_VALUE
+                preAnnouncementClicks = 0
                 if (resumedExistingRun || openingRosterCompleted) {
                     LabyrinthEntryActionDecision.Complete(
                         state,
@@ -390,6 +433,7 @@ class LabyrinthEntryActionPlanner(
                         "等待初始选人流程完成；稳定节点页 ${stableFrameCount}/${config.midRunNodeSelectionStableFrames} 帧后可中途接管",
                     )
                 }
+            }
 
             LabyrinthEntryPageState.BATTLE_CHALLENGE -> LabyrinthEntryActionDecision.Complete(
                 state,
@@ -440,6 +484,8 @@ class LabyrinthEntryActionPlanner(
         frameHeight: Int,
         openingCharacterMatches: List<LabyrinthBattleCharacterMatch>,
         openingCharacterSelection: LabyrinthBattleTeamObservation?,
+        openingInviteEnabled: Boolean? = null,
+        anchorMatches: Map<String, EntryAnchorMatch> = emptyMap(),
     ): LabyrinthEntryActionDecision {
         if (stableFrameCount < config.stableFrames) {
             return LabyrinthEntryActionDecision.Wait("等待角色选择页面稳定")
@@ -455,11 +501,27 @@ class LabyrinthEntryActionPlanner(
                 .mapNotNull(LabyrinthBattleCharacterMatch::characterId)
 
             pendingOpeningCharacterId?.let { pendingId ->
+                val tappedSlotId = pendingOpeningSlotId
+                val tappedRect = pendingOpeningScreenRect
+                val confirmedByTappedSlot = (tappedSlotId != null || tappedRect != null) &&
+                    openingCharacterMatches.any { match ->
+                        val sameSlot = tappedSlotId != null && match.slotId == tappedSlotId
+                        val sameRect = tappedRect != null &&
+                            abs((match.screenRect.left + match.screenRect.width / 2) - (tappedRect.left + tappedRect.width / 2)) <= 16 &&
+                            abs((match.screenRect.top + match.screenRect.height / 2) - (tappedRect.top + tappedRect.height / 2)) <= 16
+                        sameSlot && sameRect &&
+                            match.selected &&
+                            (!match.trusted || match.characterId == null || match.characterId == pendingId)
+                    }
+                if (confirmedByTappedSlot) {
+                    selectedOpeningCharacterIds += pendingId
+                }
                 if (pendingId in selectedOpeningCharacterIds) {
                     pendingOpeningCharacterId = null
                     pendingOpeningCharacterName = null
+                    pendingOpeningSlotId = null
+                    pendingOpeningScreenRect = null
                     pendingOpeningCharacterClickedAt = Long.MIN_VALUE
-        pendingOpeningStableFramesSeen = 0
                     pendingOpeningStableFramesSeen = 0
                 } else {
                     // Feedback can only be observed on a STABLE roster frame: while the recognizer
@@ -493,7 +555,7 @@ class LabyrinthEntryActionPlanner(
                 }
             }
         }
-        if (selectionReady(anchorScores)) {
+        if (selectionReady(anchorScores, openingInviteEnabled)) {
             if (!config.manualCharacterSelection && configuredPolicy != null) {
                 if (!configuredPolicy.isSatisfied(selectedOpeningCharacterIds)) {
                     return LabyrinthEntryActionDecision.Wait(
@@ -502,7 +564,10 @@ class LabyrinthEntryActionPlanner(
                     )
                 }
             }
-            val action = mapTap(INITIAL_INVITE, frameWidth, frameHeight)
+            val action = mapAnchorTap(
+                anchorMatches,
+                listOf(EntryAnchorId.INVITE_ENABLED_STANDARD, EntryAnchorId.INVITE_ENABLED),
+            ) ?: mapTap(INITIAL_INVITE, frameWidth, frameHeight)
                 ?: return LabyrinthEntryActionDecision.Stop("邀请按钮坐标无法映射")
             if (!intervalElapsed(nowMillis, config.characterSelectionClickIntervalMillis)) {
                 return LabyrinthEntryActionDecision.Wait("等待邀请动作间隔")
@@ -510,6 +575,7 @@ class LabyrinthEntryActionPlanner(
             lastActionAt = nowMillis
             characterAcquisitionStartedAt = nowMillis
             characterAcquisitionClicks = 0
+            initialInviteAttempts = 1
             characterAcquisitionActive = true
             joinedPageDetected = false
             joinedCloseRequested = false
@@ -561,6 +627,8 @@ class LabyrinthEntryActionPlanner(
                 lastActionAt = nowMillis
                 pendingOpeningCharacterId = target.characterId
                 pendingOpeningCharacterName = target.displayName
+                pendingOpeningSlotId = match.slotId
+                pendingOpeningScreenRect = match.screenRect
                 pendingOpeningCharacterClickedAt = nowMillis
                 pendingOpeningStableFramesSeen = 0
                 return LabyrinthEntryActionDecision.Execute(
@@ -634,7 +702,10 @@ class LabyrinthEntryActionPlanner(
         )
     }
 
-    private fun selectionReady(anchorScores: LabyrinthAnchorScores?): Boolean {
+    private fun selectionReady(
+        anchorScores: LabyrinthAnchorScores?,
+        openingInviteEnabled: Boolean? = null,
+    ): Boolean {
         if (anchorScores == null) return false
         val complete = maxOf(
             anchorScores[EntryAnchorId.SELECTION_COUNT_COMPLETE],
@@ -652,6 +723,13 @@ class LabyrinthEntryActionPlanner(
             anchorScores[EntryAnchorId.INVITE_DISABLED],
             anchorScores[EntryAnchorId.INVITE_DISABLED_STANDARD],
         )
+        // Pixel luminance of the blue invite button core cleanly separates disabled (~94) from
+        // enabled (~152) where mean-centered Pearson correlation between the two templates is ~0.95.
+        if (openingInviteEnabled == false) return false
+        if (openingInviteEnabled == true) {
+            return maxOf(complete, none) >= config.selectionReadyMinScore &&
+                maxOf(enabled, disabled) >= config.selectionReadyMinScore
+        }
         return complete >= config.selectionReadyMinScore &&
             enabled >= config.selectionReadyMinScore &&
             complete > none &&
@@ -663,6 +741,9 @@ class LabyrinthEntryActionPlanner(
         nowMillis: Long,
         frameWidth: Int,
         frameHeight: Int,
+        anchorScores: LabyrinthAnchorScores?,
+        anchorMatches: Map<String, EntryAnchorMatch>,
+        openingInviteEnabled: Boolean?,
     ): LabyrinthEntryActionDecision {
         if (nowMillis - characterAcquisitionStartedAt > config.characterAcquisitionTimeoutMillis) {
             return LabyrinthEntryActionDecision.Stop("角色获得流程超时")
@@ -690,6 +771,8 @@ class LabyrinthEntryActionPlanner(
                 LabyrinthEntryActionKind.CLOSE_CHARACTER_JOINED,
                 "关闭角色加入结果",
                 CHARACTER_JOINED_CLOSE,
+                anchorMatches = anchorMatches,
+                anchorIds = listOf(EntryAnchorId.JOINED_CLOSE_STANDARD, EntryAnchorId.JOINED_CLOSE),
             ).also { decision ->
                 if (decision is LabyrinthEntryActionDecision.Execute) joinedCloseRequested = true
             }
@@ -699,13 +782,31 @@ class LabyrinthEntryActionPlanner(
                 nowMillis = nowMillis,
                 frameWidth = frameWidth,
                 frameHeight = frameHeight,
+                anchorMatches = anchorMatches,
             )
         }
         if (joinedPageDetected) {
             return LabyrinthEntryActionDecision.Wait("等待关闭后的节点选择页面")
         }
         if (state == LabyrinthEntryPageState.INITIAL_CHARACTER_SELECTION) {
-            return LabyrinthEntryActionDecision.Wait("等待进入角色获得动画")
+            if (!selectionReady(anchorScores, openingInviteEnabled)) {
+                return LabyrinthEntryActionDecision.Wait("等待邀请按钮就绪")
+            }
+            if (!intervalElapsed(nowMillis, config.characterSelectionClickIntervalMillis)) {
+                return LabyrinthEntryActionDecision.Wait("等待邀请动作反馈")
+            }
+            if (initialInviteAttempts >= config.maxPageActionAttempts) {
+                return LabyrinthEntryActionDecision.Stop("邀请初始角色后未进入角色获得流程")
+            }
+            return planPageAction(
+                nowMillis, frameWidth, frameHeight,
+                LabyrinthEntryActionKind.INVITE_INITIAL_CHARACTERS,
+                "重新确认邀请初始角色",
+                INITIAL_INVITE,
+                actionIntervalMillis = config.characterSelectionClickIntervalMillis,
+                anchorMatches = anchorMatches,
+                anchorIds = listOf(EntryAnchorId.INVITE_ENABLED_STANDARD, EntryAnchorId.INVITE_ENABLED),
+            ).also { if (it is LabyrinthEntryActionDecision.Execute) initialInviteAttempts++ }
         }
         if (state != LabyrinthEntryPageState.UNKNOWN) {
             return LabyrinthEntryActionDecision.Wait("角色获得动画期间忽略非目标页面")
@@ -763,6 +864,7 @@ class LabyrinthEntryActionPlanner(
         actionIntervalMillis: Long = config.pageActionIntervalMillis,
         anchorMatches: Map<String, EntryAnchorMatch> = emptyMap(),
         anchorIds: List<String> = emptyList(),
+        rightEdgeFallback: Boolean = false,
     ): LabyrinthEntryActionDecision {
         if (stableFrameCount < config.stableFrames) {
             return LabyrinthEntryActionDecision.Wait("等待页面稳定")
@@ -774,6 +876,7 @@ class LabyrinthEntryActionPlanner(
             return LabyrinthEntryActionDecision.Stop("${lastState?.name} 动作连续失败")
         }
         val action = mapAnchorTap(anchorMatches, anchorIds)
+            ?: (if (rightEdgeFallback) mapRightEdgeTap(referencePoint, frameWidth, frameHeight) else null)
             ?: mapTap(referencePoint, frameWidth, frameHeight)
             ?: return LabyrinthEntryActionDecision.Stop("动作坐标无法映射到当前画面")
         attemptsForState++
@@ -831,6 +934,27 @@ class LabyrinthEntryActionPlanner(
 
     private fun intervalElapsed(nowMillis: Long, intervalMillis: Long): Boolean =
         lastActionAt == Long.MIN_VALUE || nowMillis - lastActionAt >= intervalMillis
+
+    private fun mapRightEdgeTap(
+        referencePoint: ScreenPoint,
+        frameWidth: Int,
+        frameHeight: Int,
+    ): AutomationAction.Tap? {
+        if (!ReferenceSafeEdgeMapper.isWideFrame(frameWidth, frameHeight)) return null
+        val refSize = EntryReferenceSize(1920, 1080)
+        val scale = minOf(
+            frameWidth.toDouble() / refSize.width,
+            frameHeight.toDouble() / refSize.height,
+        )
+        val inset = ReferenceSafeEdgeMapper.candidateInsets(frameWidth, frameHeight, refSize).firstOrNull()
+            ?: return null
+        val originX = frameWidth - inset - refSize.width * scale
+        val originY = (frameHeight - refSize.height * scale) / 2.0
+        val x = (originX + referencePoint.x * scale).toFloat()
+        val y = (originY + referencePoint.y * scale).toFloat()
+        if (x < 0f || y < 0f || x > frameWidth || y > frameHeight) return null
+        return AutomationAction.Tap(ScreenPoint(x, y))
+    }
 
     private fun mapTap(referencePoint: ScreenPoint, frameWidth: Int, frameHeight: Int): AutomationAction.Tap? {
         if (frameWidth <= 0 || frameHeight <= 0) return null

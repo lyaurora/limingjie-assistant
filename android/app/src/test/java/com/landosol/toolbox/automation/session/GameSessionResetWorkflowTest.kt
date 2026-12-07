@@ -5,7 +5,9 @@ import com.landosol.toolbox.automation.AutomationSessionId
 import com.landosol.toolbox.automation.AutomationSessionManager
 import com.landosol.toolbox.labyrinth.vision.LabyrinthEntryFrameResult
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -69,6 +71,35 @@ class GameSessionResetWorkflowTest {
         assertFalse(session.state.value.running)
         assertNull(manager.current())
         assertEquals(GameSessionResetStatus.STOPPED, session.state.value.status)
+        assertEquals(GameSessionResetStage.FAILED, session.state.value.stage)
+    }
+
+    @Test
+    fun `stop cancels the active reset flow instead of letting it continue in the background`() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val session = workflow()
+        session.runOnceAfterRound {
+            entered.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+        try {
+            withContext(Dispatchers.Default) {
+                withTimeout(2_000L) {
+                    entered.await()
+                    session.stop()
+                    cancelled.await()
+                }
+            }
+            assertFalse(session.state.value.running)
+            assertEquals(GameSessionResetStage.FAILED, session.state.value.stage)
+        } finally {
+            session.stop()
+        }
     }
 
     @Test

@@ -67,6 +67,9 @@ class MediaProjectionCaptureService : Service() {
     private var captureStartedAt = 0L
     /** Physical display size captured at session start, kept separate from downscaled ImageReader size. */
     private var physicalCaptureSize: Pair<Int, Int>? = null
+    /** Cached visual WindowContext on API 30+ so 300ms frame checks do not allocate new WindowTokens. */
+    @Volatile
+    private var cachedMetricsWindowContext: Context? = null
     private val rotationGate = CaptureTransientRotationGate()
     /** ImageReader buffers must not be closed while a callback is copying a frame. */
     private val captureLock = Any()
@@ -97,6 +100,7 @@ class MediaProjectionCaptureService : Service() {
     override fun onDestroy() {
         displayManager.unregisterDisplayListener(displayListener)
         stopCapture("捕获服务销毁")
+        cachedMetricsWindowContext = null
         CaptureStateRegistry.clear()
         super.onDestroy()
     }
@@ -328,8 +332,8 @@ class MediaProjectionCaptureService : Service() {
             0
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && defaultDisplay != null) {
-            val maxMetrics = runCatching {
-                val windowContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val windowContext = cachedMetricsWindowContext ?: runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     createWindowContext(
                         defaultDisplay,
                         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -341,17 +345,22 @@ class MediaProjectionCaptureService : Service() {
                         null,
                     )
                 }
-                windowContext.getSystemService(WindowManager::class.java)?.maximumWindowMetrics
+            }.getOrNull()?.also { cachedMetricsWindowContext = it }
+            val maxMetrics = runCatching {
+                windowContext?.getSystemService(WindowManager::class.java)?.maximumWindowMetrics
             }.getOrNull()
             if (maxMetrics != null) {
                 val bounds = maxMetrics.bounds
                 val insetCutout = maxMetrics.windowInsets.displayCutout
                     ?.let { maxOf(it.safeInsetLeft, it.safeInsetRight) } ?: 0
                 if (bounds.width() > 0 && bounds.height() > 0) {
+                    val densityDpi = runCatching {
+                        windowContext?.resources?.displayMetrics?.densityDpi
+                    }.getOrNull()?.takeIf { it > 0 } ?: resources.displayMetrics.densityDpi
                     return CaptureDisplayMetrics(
                         width = bounds.width(),
                         height = bounds.height(),
-                        densityDpi = resources.displayMetrics.densityDpi,
+                        densityDpi = densityDpi,
                         safeHorizontalInsetPx = maxOf(displayCutoutInset, insetCutout),
                     )
                 }

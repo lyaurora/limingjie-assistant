@@ -31,8 +31,11 @@ internal enum class LabyrinthFallbackTap(val x: Int, val y: Int) {
     ;
 
     fun rect(frameWidth: Int, frameHeight: Int): EntryPixelRect {
-        val px = (x / 1920f * frameWidth).toInt().coerceIn(1, frameWidth - 2)
-        val py = (y / 1080f * frameHeight).toInt().coerceIn(1, frameHeight - 2)
+        val scale = minOf(frameWidth / 1920f, frameHeight / 1080f)
+        val offsetX = (frameWidth - 1920f * scale) / 2f
+        val offsetY = (frameHeight - 1080f * scale) / 2f
+        val px = (offsetX + x * scale).toInt().coerceIn(1, frameWidth - 2)
+        val py = (offsetY + y * scale).toInt().coerceIn(1, frameHeight - 2)
         return EntryPixelRect(left = px - 1, top = py - 1, width = 2, height = 2)
     }
 }

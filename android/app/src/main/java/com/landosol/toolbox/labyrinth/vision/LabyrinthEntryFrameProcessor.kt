@@ -416,6 +416,8 @@ data class LabyrinthEntryFrameResult(
     val shopRefreshDialog: LabyrinthShopRefreshDialog? = null,
     /** Exact request context, attached by the session after recognition; diagnostic only. */
     val initial1088RefinementContext: com.landosol.toolbox.labyrinth.LabyrinthInitial1088RefinementContext? = null,
+    /** Pixel luminance evidence for whether the opening invite button is enabled (bright) vs disabled (dim). */
+    val openingInviteEnabled: Boolean? = null,
 )
 
 data class EntryAnchorMatch(
@@ -528,6 +530,7 @@ class LabyrinthEntryFrameProcessor(
         var characterMatches = emptyList<LabyrinthCharacterMatch>()
         var openingCharacterMatches = emptyList<LabyrinthBattleCharacterMatch>()
         var openingCharacterSelection: LabyrinthBattleTeamObservation? = null
+        var openingInviteEnabled: Boolean? = null
         var battleTeamSelection: LabyrinthBattleTeamObservation? = null
         var linkChoiceSelection: LabyrinthLinkChoiceObservation? = null
         var relicChoiceSelection: LabyrinthRelicChoiceObservation? = null
@@ -600,6 +603,9 @@ class LabyrinthEntryFrameProcessor(
                     )
                 }
                 openingCharacterMatches = openingCharacterSelection?.visibleCharacters.orEmpty()
+                if (labyrinthOpeningRosterOwnsInitialSelection(anchorScores, MATCHED_FEATURE_MIN_SCORE)) {
+                    openingInviteEnabled = measureOpeningInviteEnabled(frame, anchorMatches)
+                }
             }
             if (
                 observation.state == LabyrinthEntryPageState.CHARACTER_JOINED &&
@@ -736,6 +742,7 @@ class LabyrinthEntryFrameProcessor(
             characterMatches = characterMatches,
             openingCharacterMatches = openingCharacterMatches,
             openingCharacterSelection = openingCharacterSelection,
+            openingInviteEnabled = openingInviteEnabled,
             battleTeamSelection = battleTeamSelection,
             linkChoiceSelection = linkChoiceSelection,
             relicChoiceSelection = relicChoiceSelection,
@@ -748,6 +755,52 @@ class LabyrinthEntryFrameProcessor(
             frameWidth = frame.width,
             frameHeight = frame.height,
         )
+    }
+
+    private fun measureOpeningInviteEnabled(
+        frame: PixelImage,
+        anchorMatches: Map<String, EntryAnchorMatch>,
+    ): Boolean? {
+        val rect = listOf(
+            EntryAnchorId.INVITE_ENABLED_STANDARD,
+            EntryAnchorId.INVITE_DISABLED_STANDARD,
+            EntryAnchorId.INVITE_ENABLED,
+            EntryAnchorId.INVITE_DISABLED,
+        ).mapNotNull(anchorMatches::get)
+            .filter { it.score >= MATCHED_FEATURE_MIN_SCORE }
+            .maxByOrNull(EntryAnchorMatch::score)
+            ?.rect
+            ?: return null
+        val insetX = (rect.width * 0.15).roundToInt()
+        val insetY = (rect.height * 0.20).roundToInt()
+        val x0 = (rect.left + insetX).coerceIn(0, frame.width - 1)
+        val x1 = (rect.left + rect.width - insetX).coerceIn(x0, frame.width)
+        val y0 = (rect.top + insetY).coerceIn(0, frame.height - 1)
+        val y1 = (rect.top + rect.height - insetY).coerceIn(y0, frame.height)
+        if (x1 - x0 < 3 || y1 - y0 < 3) return null
+        var lumSum = 0.0
+        var samples = 0
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
+                val color = frame[x, y]
+                val r = color ushr 16 and 0xff
+                val g = color ushr 8 and 0xff
+                val b = color and 0xff
+                lumSum += 0.299 * r + 0.587 * g + 0.114 * b
+                samples++
+                x += 3
+            }
+            y += 3
+        }
+        if (samples == 0) return null
+        val meanLum = lumSum / samples
+        return when {
+            meanLum >= OPENING_INVITE_ENABLED_MIN_LUMINANCE -> true
+            meanLum <= OPENING_INVITE_DISABLED_MAX_LUMINANCE -> false
+            else -> null
+        }
     }
 
     private fun unsupportedOrientation(frame: PixelImage): LabyrinthEntryFrameResult {
@@ -771,6 +824,8 @@ class LabyrinthEntryFrameProcessor(
 
     internal companion object {
         const val MATCHED_FEATURE_MIN_SCORE = 0.45
+        const val OPENING_INVITE_ENABLED_MIN_LUMINANCE = 130.0
+        const val OPENING_INVITE_DISABLED_MAX_LUMINANCE = 115.0
         val WIDE_REFERENCE = EntryReferenceSize(2780, 1264)
         val STANDARD_REFERENCE = EntryReferenceSize(1920, 1080)
 
@@ -809,12 +864,16 @@ class LabyrinthEntryFrameProcessor(
             wide(EntryAnchorId.LOADING_NOTICE, 1089, 1118, 455, 43),
             standard(EntryAnchorId.LOADING_NOTICE_STANDARD, 704, 947, 410, 45),
             wide(EntryAnchorId.LOADING_PROGRESS, 897, 1160, 997, 35),
+            standard(EntryAnchorId.LOADING_PROGRESS, 539, 991, 852, 30),
             wide(EntryAnchorId.DATA_CONNECTING, 2142, 55, 426, 65),
             wide(EntryAnchorId.LOADING_INDICATOR, 2194, 1115, 178, 72),
             wide(EntryAnchorId.ANNOUNCEMENT_HEADER, 311, 61, 2157, 175),
+            standard(EntryAnchorId.ANNOUNCEMENT_HEADER, 38, 52, 1843, 150),
             wide(EntryAnchorId.ANNOUNCEMENT_CLOSE, 1162, 1059, 475, 132),
+            standard(EntryAnchorId.ANNOUNCEMENT_CLOSE, 765, 905, 406, 113),
             standard(EntryAnchorId.HOME_LEVEL, 40, 53, 99, 35),
             standard(EntryAnchorId.HOME_ADVENTURE, 1013, 940, 129, 134),
+            standard(EntryAnchorId.HOME_ADVENTURE, 1013, 942, 129, 134),
             wide(EntryAnchorId.HOME_LEVEL, 68, 62, 114, 40),
             wide(EntryAnchorId.HOME_ADVENTURE, 1453, 1102, 148, 154),
             wide(EntryAnchorId.ADVENTURE_HEADER, 120, 15, 420, 115),
@@ -855,9 +914,11 @@ class LabyrinthEntryFrameProcessor(
             // event layer while its translucent backdrop remains visible.
             standard(EntryAnchorId.EVENT_SINGLE_CHOICE_TRIGGER_TITLE, 720, 35, 480, 120),
             standard(EntryAnchorId.EVENT_SINGLE_CHOICE_SELECT_BUTTON, 820, 805, 295, 145),
-            // The same select-button artwork is used by the two-choice event overlay.
+            // The same select-button artwork is used by two- and three-choice event overlays.
             standard(EntryAnchorId.EVENT_SINGLE_CHOICE_SELECT_BUTTON, 545, 805, 295, 145),
             standard(EntryAnchorId.EVENT_SINGLE_CHOICE_SELECT_BUTTON, 1100, 805, 295, 145),
+            standard(EntryAnchorId.EVENT_SINGLE_CHOICE_SELECT_BUTTON, 227, 805, 295, 145),
+            standard(EntryAnchorId.EVENT_SINGLE_CHOICE_SELECT_BUTTON, 1398, 805, 295, 145),
             standard(EntryAnchorId.EVENT_ANIMATION_TITLE, 650, 80, 620, 120),
             standard(EntryAnchorId.EVENT_ANIMATION_SKIP, 760, 850, 400, 120),
             standard(EntryAnchorId.LINK_CHOICE_TITLE, 635, 40, 650, 110),
@@ -981,8 +1042,10 @@ class LabyrinthEntryFrameProcessor(
             standardLeft(EntryAnchorId.NODE_CHARACTERS_STANDARD, 37, 927, 115, 126),
             standardLeft(EntryAnchorId.NODE_RELICS_STANDARD, 170, 927, 135, 126),
             standardRight(EntryAnchorId.LABYRINTH_ENTRY, 1640, 840, 190, 55),
+            standardRight(EntryAnchorId.LABYRINTH_ENTRY, 1640, 843, 190, 55),
             standardRight(EntryAnchorId.DAWN_START_STANDARD, 1118, 578, 130, 58),
             standardRight(EntryAnchorId.DAWN_ACTIVE_STANDARD, 1114, 528, 126, 45),
+            standardRight(EntryAnchorId.DAWN_ACTIVE_STANDARD, 1114, 529, 126, 45),
             standardRight(EntryAnchorId.DAWN_TICKET_LABEL_STANDARD, 989, 655, 266, 45),
             standardRight(EntryAnchorId.NODE_RETREAT_STANDARD, 1200, 928, 323, 95),
             standardRight(EntryAnchorId.NODE_RETURN_STANDARD, 1550, 928, 320, 95),
@@ -1126,15 +1189,18 @@ object ReferenceSafeEdgeMapper {
         val maxInset = ((frameWidth - referenceSize.width * scale) / 2.0).coerceAtLeast(0.0)
         val fallbackInset = ((frameWidth - FALLBACK_WIDE_HUD_WIDTH_AT_1080 * scale) / 2.0)
             .coerceIn(0.0, maxInset)
-        val result = ArrayList<Double>(2)
+        // Unity clamps PCR's wide-screen corner HUD to a fixed safe width (~2186 px at 1080p)
+        // which can differ by 4–10 px from Android's raw DisplayCutout inset (e.g. iQOO 12
+        // reports ~100 px while PCR renders HUD at 107 px). Always evaluate the Unity HUD
+        // inset first, and keep the system cutout / 0-inset candidates whenever they differ
+        // by at least 2 px so devices with different safe areas still match.
+        val result = ArrayList<Double>(3)
+        result += fallbackInset
         if (reportedInsetPx > 0) {
             val clamped = reportedInsetPx.toDouble().coerceIn(0.0, maxInset)
-            result += clamped
-            if (abs(clamped - fallbackInset) > 10.0) result += fallbackInset
-        } else {
-            result += fallbackInset
-            if (fallbackInset > 10.0) result += 0.0
+            if (abs(clamped - fallbackInset) >= 2.0) result += clamped
         }
+        if (fallbackInset > 10.0) result += 0.0
         return result
     }
 

@@ -6,6 +6,7 @@ import android.util.Log
 import com.landosol.toolbox.account.AccountRepository
 import com.landosol.toolbox.account.SelectedAccountServer
 import com.landosol.toolbox.automation.AutomationAction
+import com.landosol.toolbox.automation.AutomationActionResult
 import com.landosol.toolbox.automation.AutomationSessionManager
 import com.landosol.toolbox.automation.GameClientLaunchGate
 import com.landosol.toolbox.automation.GameClientResolution
@@ -25,11 +26,9 @@ import com.landosol.toolbox.automation.session.GameSessionResetStartResult
 import com.landosol.toolbox.automation.session.GameSessionResetStatus
 import com.landosol.toolbox.automation.session.GameSessionResetWorkflow
 import com.landosol.toolbox.automation.session.Relauncher
-import com.landosol.toolbox.automation.session.SessionBlockClassifier
 import com.landosol.toolbox.automation.session.SessionBlockKind
 import com.landosol.toolbox.automation.session.SessionExpiryFrameTracker
 import com.landosol.toolbox.automation.session.SessionExpiryTerminator
-import com.landosol.toolbox.automation.session.toSessionBlockScores
 import com.landosol.toolbox.automation.capture.CaptureState
 import com.landosol.toolbox.clanbattle.ClanBattleRecognitionSession
 import com.landosol.toolbox.automation.overlay.AndroidAutomationNotificationHost
@@ -554,11 +553,16 @@ class LandosolToolboxApplication : Application() {
         // triggers the expiry popup; the bottom 主页 tab requests home data immediately and
         // is rejected by the server, which is the popup we want (labyrinth-full-automation §5.1).
         val terminator = com.landosol.toolbox.automation.session.AnchorTriggerSessionExpiryTerminator(
-            onTap = { point ->
-                when (accessibilityActionBackend.execute(AutomationAction.Tap(point))) {
-                    com.landosol.toolbox.automation.AutomationBackendResult.Completed -> true
-                    else -> false
+            onTap = tap@{ point ->
+                val session = automationSessionManager.current()
+                    ?.takeIf { it.mode == AutomationMode.SESSION_RESET } ?: return@tap false
+                val action = AutomationAction.Tap(point)
+                var result = automationActionExecutor.execute(session.id, action)
+                while (result == AutomationActionResult.Paused) {
+                    kotlinx.coroutines.delay(250L)
+                    result = automationActionExecutor.execute(session.id, action)
                 }
+                result is AutomationActionResult.Executed
             },
             triggerPoint = { frameTracker.sessionInvalidationTrigger },
             returnTitlePoint = SESSION_RETURN_TITLE_POINT,
@@ -604,16 +608,14 @@ class LandosolToolboxApplication : Application() {
                 processFrame
             },
             blockClassifier = { result ->
-                SessionBlockClassifier().classify(
-                    scores = result.observation.anchorScores.toSessionBlockScores(),
-                    pageTitleScore = result.observation.stateScores[LabyrinthEntryPageState.TITLE_WAITING_TAP] ?: 0.0,
-                )
+                com.landosol.toolbox.labyrinth.labyrinthSessionBlockObservation(result).kind
             },
             overlayCoordinator = automationOverlayCoordinator,
             presence = presence,
             actionExecutor = automationActionExecutor,
             entryActionPlannerFactory = { LabyrinthEntryActionPlanner() },
             channelPrompts = channelLoginPromptAssistant("LabyrinthReset"),
+            onResetStart = { frameTracker.reset() },
             debugFramePublisher = resetDashboard?.let { dashboard ->
                 { frame, resetState, result, presentation ->
                     // The dashboard is keyed to the labyrinth session state; during a reset the
@@ -673,6 +675,7 @@ class LandosolToolboxApplication : Application() {
                         is GameSessionResetStartResult.Started -> {
                             val final = gameSessionResetWorkflow.state.first { !it.running }
                             val ok = final.status == GameSessionResetStatus.STOPPED &&
+                                final.stage == com.landosol.toolbox.automation.session.GameSessionResetStage.READY_FOR_NEXT_ROUND &&
                                 final.lastBlock == SessionBlockKind.NONE
                             if (ok) {
                                 com.landosol.toolbox.labyrinth.batch.LabyrinthBatchInvalidationResult.Success(
@@ -745,6 +748,7 @@ class LandosolToolboxApplication : Application() {
                         gameSessionResetWorkflow.state.first { it.running }
                         val final = gameSessionResetWorkflow.state.first { !it.running }
                         final.status == GameSessionResetStatus.STOPPED &&
+                            final.stage == com.landosol.toolbox.automation.session.GameSessionResetStage.READY_FOR_NEXT_ROUND &&
                             final.lastBlock == SessionBlockKind.NONE
                     }
 
@@ -841,10 +845,10 @@ class LandosolToolboxApplication : Application() {
         autoRunStopJob = autoRunScope.launch {
             autoRunJob?.join()
             labyrinthController.stop()
-            labyrinthBatchController.stop("用户停止自动执行")
+            // Release sessions before waiting for the batch mutex held by an active reset.
             gameSessionResetWorkflow.stop("用户停止自动执行")
-            // The batch is over: release the capture session the user authorized for it.
             labyrinthEntryRecognitionSession.stop("用户停止自动执行")
+            labyrinthBatchController.stop("用户停止自动执行")
         }.also { job -> job.invokeOnCompletion { taskConfigurationGate.refreshAvailability() } }
     }
 

@@ -49,6 +49,10 @@ class SessionExpiryFrameTrackerTest {
         tracker.record(result(LabyrinthEntryPageState.DAWN_REALM_HOME_ACTIVE, anchors = mapOf(tab)))
         assertEquals(trigger, tracker.sessionInvalidationTrigger)
 
+        val brightBackgroundTab = tab.first to tab.second.copy(score = 0.58)
+        tracker.record(result(LabyrinthEntryPageState.DAWN_REALM_HOME_IDLE, anchors = mapOf(brightBackgroundTab)))
+        assertEquals(trigger, tracker.sessionInvalidationTrigger)
+
         val weak = tab.first to tab.second.copy(score = 0.5)
         tracker.record(result(LabyrinthEntryPageState.DAWN_REALM_HOME_IDLE, anchors = mapOf(weak)))
         assertNull(tracker.sessionInvalidationTrigger)
@@ -123,6 +127,41 @@ class SessionExpiryFrameTrackerTest {
         assertNull(tracker.sessionInvalidationTrigger)
 
         tracker.record(result(LabyrinthEntryPageState.DAWN_REALM_HOME_IDLE, null))
+        assertNull(tracker.sessionInvalidationTrigger)
+    }
+
+    @Test
+    fun `shop confirmation is normal but a real reconnect popup still blocks title readiness`() {
+        val tracker = SessionExpiryFrameTracker()
+        val shop = mapOf(
+            EntryAnchorId.SHOP_TITLE to EntryAnchorMatch(0.92, EntryPixelRect(635, 40, 650, 110)),
+            EntryAnchorId.SHOP_CLOSE to EntryAnchorMatch(0.91, EntryPixelRect(1750, 50, 100, 100)),
+            EntryAnchorId.SESSION_ERROR_TITLE to EntryAnchorMatch(0.72, EntryPixelRect(485, 259, 948, 66)),
+        )
+        tracker.record(result(LabyrinthEntryPageState.SHOP_PURCHASE_CONFIRMATION, anchors = shop))
+        assertEquals(false, tracker.popupVisible)
+
+        val popup = shop + (EntryAnchorId.SESSION_RETURN_TITLE to
+            EntryAnchorMatch(0.94, EntryPixelRect(756, 692, 410, 94)))
+        tracker.record(result(LabyrinthEntryPageState.TITLE_WAITING_TAP, anchors = popup))
+        assertEquals(true, tracker.popupVisible)
+        assertEquals(false, tracker.titleReached)
+    }
+
+    @Test
+    fun `node selection returns via NODE_RETURN_STANDARD and reset clears stale state`() {
+        val tracker = SessionExpiryFrameTracker()
+        val nodeReturn = EntryAnchorId.NODE_RETURN_STANDARD to
+            EntryAnchorMatch(score = 0.85, rect = EntryPixelRect(1923, 928, 320, 95))
+        tracker.record(result(LabyrinthEntryPageState.NODE_SELECTION, anchors = mapOf(nodeReturn)))
+        val backPoint = requireNotNull(tracker.sessionInvalidationTrigger)
+        assertEquals(2083f, backPoint.x, 0.01f)
+        assertEquals(975.5f, backPoint.y, 0.01f)
+
+        tracker.record(result(LabyrinthEntryPageState.TITLE_WAITING_TAP))
+        assertEquals(true, tracker.titleReached)
+        tracker.reset()
+        assertEquals(false, tracker.titleReached)
         assertNull(tracker.sessionInvalidationTrigger)
     }
 }

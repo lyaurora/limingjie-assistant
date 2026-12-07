@@ -1,6 +1,7 @@
 package com.landosol.toolbox.automation.session
 
 import com.landosol.toolbox.automation.ScreenPoint
+import com.landosol.toolbox.labyrinth.labyrinthSessionBlockObservation
 import com.landosol.toolbox.labyrinth.vision.EntryAnchorId
 import com.landosol.toolbox.labyrinth.vision.EntryAnchorMatch
 import com.landosol.toolbox.labyrinth.vision.EntryPixelRect
@@ -13,7 +14,7 @@ import com.landosol.toolbox.labyrinth.vision.LabyrinthEntryPageState
  */
 class SessionExpiryFrameTracker {
     @Volatile
-    private var scores: Map<String, Double> = emptyMap()
+    private var sessionBlock: SessionBlockKind = SessionBlockKind.NONE
     @Volatile
     private var matches: Map<String, EntryAnchorMatch> = emptyMap()
     @Volatile
@@ -27,9 +28,20 @@ class SessionExpiryFrameTracker {
     @Volatile
     private var height: Int = 0
 
+    /** 在新一轮会话重置开始前清空上一轮缓存的识别快照，避免读取旧帧的 titleReached/popupVisible。 */
+    fun reset() {
+        sessionBlock = SessionBlockKind.NONE
+        matches = emptyMap()
+        pageState = LabyrinthEntryPageState.UNKNOWN
+        battleFailureEndPoint = null
+        battleEndConfirmationPoint = null
+        width = 0
+        height = 0
+    }
+
     /** 由 workflow 的帧处理器在每次识别后调用 */
     fun record(result: LabyrinthEntryFrameResult) {
-        scores = result.observation.anchorScores.values
+        sessionBlock = labyrinthSessionBlockObservation(result).kind
         matches = result.anchorMatches
         pageState = result.observation.state
         battleFailureEndPoint = result.battleFailure?.endButtonRect?.let(::centre)
@@ -58,6 +70,13 @@ class SessionExpiryFrameTracker {
             LabyrinthEntryPageState.DAWN_REALM_HOME_IDLE,
             LabyrinthEntryPageState.DAWN_REALM_HOME_ACTIVE,
             -> anchorCenter(EntryAnchorId.DAWN_HOME_MY_HOME_TAB, TRIGGER_MIN_SCORE)
+            LabyrinthEntryPageState.BATTLE_TEAM_SELECTION ->
+                anchorCenter(EntryAnchorId.BATTLE_TEAM_CANCEL_BUTTON, TRIGGER_MIN_SCORE)
+            LabyrinthEntryPageState.NODE_SELECTION ->
+                anchorCenter(EntryAnchorId.NODE_RETURN_STANDARD, TRIGGER_MIN_SCORE)
+                    ?: anchorCenter(EntryAnchorId.NODE_RETURN, TRIGGER_MIN_SCORE)
+            LabyrinthEntryPageState.RUN_CLEAR_RESULT ->
+                anchorCenter(EntryAnchorId.RUN_RESULT_CLOSE_BUTTON, TRIGGER_MIN_SCORE)
             else -> null
         }
 
@@ -77,12 +96,11 @@ class SessionExpiryFrameTracker {
      * 「撤退」上，随后卡在确认页）。只要当前帧结构上识别为结束确认对话框，就不是失效弹窗。
      */
     val popupVisible: Boolean
-        get() = battleEndConfirmationPoint == null &&
-            (scores[EntryAnchorId.SESSION_ERROR_TITLE] ?: 0.0) >= POPUP_MIN_SCORE
+        get() = sessionBlock == SessionBlockKind.RECONNECT_PROMPTED
 
-    /** 已回到标题页（点击屏幕开始游戏） */
+    /** 已回到标题页（点击屏幕开始游戏），且当前无错误弹窗覆盖 */
     val titleReached: Boolean
-        get() = pageState == LabyrinthEntryPageState.TITLE_WAITING_TAP
+        get() = !popupVisible && pageState == LabyrinthEntryPageState.TITLE_WAITING_TAP
 
     /**
      * The trigger request succeeded instead of being rejected as stale. Reaching the native
@@ -104,9 +122,8 @@ class SessionExpiryFrameTracker {
             }
 
     private companion object {
-        const val POPUP_MIN_SCORE = 0.55
         const val ANCHOR_ACTION_MIN_SCORE = 0.45
         /** Trigger taps are unconditional network actions; demand a clearly matched template. */
-        const val TRIGGER_MIN_SCORE = 0.70
+        const val TRIGGER_MIN_SCORE = 0.55
     }
 }

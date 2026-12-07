@@ -35,7 +35,7 @@
         android:name=".LandosolToolboxApplication"
         android:allowBackup="false"
         android:largeHeap="true"
-        android:label="@string/app_name"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.LandosolToolbox">
 
@@ -52,7 +52,7 @@
         <service
             android:name=".automation.accessibility.LandosolAccessibilityService"
             android:exported="true"
-            android:label="@string/accessibility_service_name"
+            android:label="${accessibilityLabel}"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

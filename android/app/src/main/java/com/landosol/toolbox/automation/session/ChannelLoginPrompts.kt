@@ -296,7 +296,16 @@ class SessionBoundChannelPromptActions(
 
     override suspend fun tap(point: ScreenPoint): ChannelPromptGate<Unit> {
         val executor = executor ?: return ChannelPromptGate.Refused(NO_EXECUTOR)
-        return when (val result = executor.execute(sessionId, AutomationAction.Tap(point))) {
+        // AccessibilityNodeInfo.getBoundsInScreen() reports physical display pixels, while
+        // AndroidAccessibilityActionBackend scales capture-space taps by gestureScale(). Convert
+        // back to capture space so downscaled high-DPI displays do not double-scale the tap.
+        val (scaleX, scaleY) = com.landosol.toolbox.automation.capture.CaptureStateRegistry.gestureScale()
+        val capturePoint = if (scaleX > 0f && scaleY > 0f && (scaleX != 1f || scaleY != 1f)) {
+            ScreenPoint(point.x / scaleX, point.y / scaleY)
+        } else {
+            point
+        }
+        return when (val result = executor.execute(sessionId, AutomationAction.Tap(capturePoint))) {
             is AutomationActionResult.Executed -> ChannelPromptGate.Ran(Unit)
             is AutomationActionResult.DryRun -> ChannelPromptGate.DryRun
             AutomationActionResult.Paused -> ChannelPromptGate.Paused

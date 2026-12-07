@@ -369,7 +369,7 @@ fun LandosolToolboxApp() {
                 title = { Text("运行环境提示") },
                 text = { Text(warning) },
                 confirmButton = {
-                    androidx.compose.material3.TextButton(onClick = { startupDisplayWarning = null }) {
+                    TextButton(onClick = { startupDisplayWarning = null }) {
                         Text("继续使用")
                     }
                 },
@@ -402,7 +402,7 @@ private fun KeepScreenAwake(enabled: Boolean) {
     }
 }
 
-private const val CAPTURE_START_TIMEOUT_MILLIS = 5_000L
+private const val CAPTURE_START_TIMEOUT_MILLIS = 8_000L
 
 @Composable
 private fun PermissionRoute(themeMode: AppThemeMode, onThemeChange: (AppThemeMode) -> Unit) {

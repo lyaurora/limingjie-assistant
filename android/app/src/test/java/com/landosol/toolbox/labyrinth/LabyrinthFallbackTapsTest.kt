@@ -80,4 +80,14 @@ class LabyrinthFallbackTapsTest {
                 .all { it.anchorIds.isEmpty() },
         )
     }
+
+    @Test
+    fun `20_9 wide screens map fallback taps inside centered 16_9 canvas`() {
+        val bottomRight = LabyrinthFallbackTap.BOTTOM_RIGHT.rect(2400, 1080)
+        assertEquals(1880, bottomRight.left + bottomRight.width / 2)
+        assertEquals(990, bottomRight.top + bottomRight.height / 2)
+        val standardBottomRight = LabyrinthFallbackTap.BOTTOM_RIGHT.rect(1920, 1080)
+        assertEquals(1640, standardBottomRight.left + standardBottomRight.width / 2)
+        assertEquals(990, standardBottomRight.top + standardBottomRight.height / 2)
+    }
 }

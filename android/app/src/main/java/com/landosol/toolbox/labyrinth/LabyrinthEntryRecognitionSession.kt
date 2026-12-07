@@ -1050,7 +1050,7 @@ internal fun labyrinthSessionBlockObservation(
     }
     // The reconnect detector uses a deliberately broad blue-title template. A normal labyrinth
     // movement dialog shares that chrome, so its more specific two-button detector must win.
-    if (result.nodeMoveConfirmation != null) {
+    if (result.nodeMoveConfirmation != null || result.battleEndConfirmation != null) {
         return LabyrinthSessionBlockObservation(SessionBlockKind.NONE, returnTitleRect = null)
     }
     // A plain one-button 确认 dialog (无法获得报酬) shares the title chrome too. 2026-09-18 live:
@@ -5040,6 +5040,7 @@ class LabyrinthEntryRecognitionSession(
                 anchorMatches = result.anchorMatches,
                 openingCharacterMatches = result.openingCharacterMatches,
                 openingCharacterSelection = result.openingCharacterSelection,
+                openingInviteEnabled = result.openingInviteEnabled,
             )
         }
         when (decision) {
@@ -5178,19 +5179,20 @@ class LabyrinthEntryRecognitionSession(
     ) {
         if (!beginGuardedAction(requireFreshEvidence = false)) return
         val accountId = activeRunAccountId
+        val batchOwned = currentRunId != null
         launchGuardedAction(requireFreshEvidence = false) {
             if (activeSessionId == sessionId) {
                 // The next run reuses this projection; only the run ends here.
                 pendingTerminalOutcome = LabyrinthRunTerminalOutcome.FAILED_MAX_RETRY
                 val stopped = stop("$reason；正在切换到刷开局", releaseCapture = false)
-                if (stopped && accountId != null) {
+                if (stopped && !batchOwned && accountId != null) {
                     val started = runCatching { rerollRequester?.invoke(accountId) == true }.getOrDefault(false)
                     if (!started) {
                         _state.value = _state.value.copy(
                             message = "$reason；自动重刷启动失败，请手动进入刷开局页面继续",
                         )
                     }
-                } else if (stopped) {
+                } else if (stopped && !batchOwned) {
                     _state.value = _state.value.copy(
                         message = "$reason；缺少当前账号，未自动启动重刷",
                     )

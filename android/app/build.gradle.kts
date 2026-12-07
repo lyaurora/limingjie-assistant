@@ -34,15 +34,19 @@ android {
 
     defaultConfig {
         applicationId = "com.landosol.toolbox"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+        manifestPlaceholders["accessibilityLabel"] = "@string/accessibility_service_name"
         // Debug/test builds can install next to a shipped package via -PcoexistSuffix=.mod.test.
         (project.findProperty("coexistSuffix") as String?)?.takeIf { it.isNotBlank() }?.let {
             applicationIdSuffix = it
+            manifestPlaceholders["appLabel"] = "黎明界助手（手机测试）"
+            manifestPlaceholders["accessibilityLabel"] = "黎明界助手（手机测试）"
         }
         minSdk = 26
         targetSdk = 35
         // major*10000 + minor*100 + patch, so the code stays monotonic as the name moves.
-        versionCode = 10090
-        versionName = "1.0.18-mod.V10.9-nodefix-auto46-log3000"
+        versionCode = 10091
+        versionName = "1.0.18-mod.phone20x9.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

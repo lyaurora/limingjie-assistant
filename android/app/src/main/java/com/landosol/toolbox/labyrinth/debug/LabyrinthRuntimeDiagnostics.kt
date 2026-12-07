@@ -98,6 +98,13 @@ class LabyrinthRuntimeDiagnostics(context: Context) {
                 if (capture is CaptureState.Running) {
                     put("width", capture.width)
                     put("height", capture.height)
+                    put("physicalWidth", capture.physicalWidth)
+                    put("physicalHeight", capture.physicalHeight)
+                    put("safeHorizontalInsetPx", capture.safeHorizontalInsetPx)
+                    val gx = if (capture.width > 0) capture.physicalWidth.toDouble() / capture.width else 1.0
+                    val gy = if (capture.height > 0) capture.physicalHeight.toDouble() / capture.height else 1.0
+                    put("gestureScaleX", gx)
+                    put("gestureScaleY", gy)
                     put("startedAt", capture.startedAt)
                     put("gestureDisplayId", capture.gestureDisplayId)
                 }

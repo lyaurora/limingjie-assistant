@@ -464,10 +464,12 @@ class LabyrinthEntryFrameProcessorTest {
 
     @Test
     fun `standard selection anchors distinguish zero and complete selections`() {
-        val none = processor.process(readImage(File(entryRoot, "当前版本_初始角色选择_0_3.png")))
-            .observation.anchorScores
-        val complete = processor.process(readImage(File(entryRoot, "当前版本_初始角色选择_3_3.png")))
-            .observation.anchorScores
+        val noneResult = processor.process(readImage(File(entryRoot, "当前版本_初始角色选择_0_3.png")))
+        val completeResult = processor.process(readImage(File(entryRoot, "当前版本_初始角色选择_3_3.png")))
+        val none = noneResult.observation.anchorScores
+        val complete = completeResult.observation.anchorScores
+        assertEquals(false, noneResult.openingInviteEnabled)
+        assertEquals(true, completeResult.openingInviteEnabled)
 
         assertTrue("none=$none", none[EntryAnchorId.SELECTION_COUNT_NONE_STANDARD] >= 0.90)
         assertTrue("none=$none", none[EntryAnchorId.INVITE_DISABLED_STANDARD] >= 0.90)
