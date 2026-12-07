@@ -65,6 +65,18 @@ object EntryTemplatePrescaler {
                     referenceSize = definition.referenceSize,
                     referenceRect = definition.referenceRect,
                 )
+                EntryReferenceMapping.FIT_LEFT,
+                EntryReferenceMapping.FIT_RIGHT,
+                -> if (!ReferenceSafeEdgeMapper.isWideFrame(frameWidth, frameHeight)) {
+                    null
+                } else {
+                    ReferenceFitMapper.map(
+                        frameWidth = frameWidth,
+                        frameHeight = frameHeight,
+                        referenceSize = definition.referenceSize,
+                        referenceRect = definition.referenceRect,
+                    )
+                }
             } ?: continue
             // Downscale only. An upscaled copy would carry the holes a box filter leaves behind,
             // and a template that already fits its rect needs no copy at all.

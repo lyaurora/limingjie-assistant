@@ -322,6 +322,9 @@ class LabyrinthEntryPageClassifier(
         // reward popup read as UNKNOWN and the run never closed it). When every modal anchor is
         // strong, the modal owns the frame regardless of what is underneath.
         val itemRewardModalScore = stateScores.getValue(LabyrinthEntryPageState.ITEM_REWARD)
+        // On ultra-wide screens (e.g. 20:9), the dimmed node map controls remain visible on both
+        // sides of the centred "角色加入" modal and can narrow its margin against NODE_SELECTION.
+        val characterJoinedModalScore = stateScores.getValue(LabyrinthEntryPageState.CHARACTER_JOINED)
         // The RESULT banner is a large, full-colour, one-of-a-kind crop: nothing else in the game
         // scores near 1.0 against it. The run-result page it announces is a modal over the map, so
         // the map's header and side controls stay visible underneath and score highly, exactly as
@@ -347,6 +350,11 @@ class LabyrinthEntryPageClassifier(
                 LabyrinthEntryPageState.NODE_MAP_VIEW,
                 LabyrinthEntryPageState.ITEM_REWARD,
             ) -> LabyrinthEntryPageState.ITEM_REWARD
+            characterJoinedModalScore >= maxOf(minScore, MODAL_OVERLAY_MIN_SCORE) && best.key in setOf(
+                LabyrinthEntryPageState.NODE_SELECTION,
+                LabyrinthEntryPageState.NODE_MAP_VIEW,
+                LabyrinthEntryPageState.CHARACTER_JOINED,
+            ) -> LabyrinthEntryPageState.CHARACTER_JOINED
             runResultLogoScore >= RUN_RESULT_LOGO_DECISIVE_SCORE && best.key in setOf(
                 LabyrinthEntryPageState.NODE_SELECTION,
                 LabyrinthEntryPageState.NODE_MAP_VIEW,

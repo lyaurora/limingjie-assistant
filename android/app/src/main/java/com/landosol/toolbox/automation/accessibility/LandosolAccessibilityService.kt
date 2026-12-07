@@ -14,6 +14,7 @@ import com.landosol.toolbox.automation.AUTOMATION_PRE_DISPATCH_SUPPRESSED_REASON
 import com.landosol.toolbox.automation.AutomationAction
 import com.landosol.toolbox.automation.AutomationActionBackend
 import com.landosol.toolbox.automation.AutomationBackendResult
+import com.landosol.toolbox.automation.ScreenPoint
 import com.landosol.toolbox.automation.capture.CaptureStateRegistry
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
@@ -369,8 +370,23 @@ class AndroidAccessibilityActionBackend(
         if (foregroundPackage != expectedPackageName()) {
             return AutomationBackendResult.Rejected(GAME_NOT_FOREGROUND_REASON)
         }
+        val (scaleX, scaleY) = CaptureStateRegistry.gestureScale()
+        val scaledAction = if (scaleX != 1f || scaleY != 1f) {
+            when (action) {
+                is AutomationAction.Tap -> action.copy(
+                    point = ScreenPoint(action.point.x * scaleX, action.point.y * scaleY),
+                )
+                is AutomationAction.Swipe -> action.copy(
+                    start = ScreenPoint(action.start.x * scaleX, action.start.y * scaleY),
+                    end = ScreenPoint(action.end.x * scaleX, action.end.y * scaleY),
+                )
+                AutomationAction.Back -> action
+            }
+        } else {
+            action
+        }
         return service.perform(
-            action = action,
+            action = scaledAction,
             gestureDisplayId = CaptureStateRegistry.gestureDisplayId(),
             permit = permit,
         )

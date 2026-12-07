@@ -2,11 +2,13 @@ package com.landosol.toolbox
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.landosol.toolbox.automation.capture.CaptureStateRegistry
 import com.landosol.toolbox.ui.LandosolToolboxApp
 import kotlin.math.roundToInt
 
@@ -28,6 +30,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.decorView.setOnApplyWindowInsetsListener { view, insets ->
+                insets.displayCutout?.let { cutout ->
+                    val horizontalInset = maxOf(cutout.safeInsetLeft, cutout.safeInsetRight)
+                    if (horizontalInset > 0 && view.height > 0) {
+                        CaptureStateRegistry.updateActivityCutout(horizontalInset, view.height)
+                    }
+                }
+                view.onApplyWindowInsets(insets)
+            }
+        }
         setContent { LandosolToolboxApp() }
     }
 }

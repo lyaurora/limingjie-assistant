@@ -4447,11 +4447,12 @@ class LabyrinthEntryRecognitionSession(
                         // viewport is only ~386 px tall, leaving less than one ~195 px card of
                         // overlap and making a skipped row possible if the list moves as far as
                         // the gesture.
+                        val scrollX = labyrinthBattleRosterScrollX(frameWidth, frameHeight)
                         val upper = ScreenPoint(
-                            frameWidth * 0.75f,
+                            scrollX,
                             frameHeight * if (observation.bossTeamIndex != null) 0.50f else 0.43f,
                         )
-                        val lower = ScreenPoint(frameWidth * 0.75f, frameHeight * 0.67f)
+                        val lower = ScreenPoint(scrollX, frameHeight * 0.67f)
                         dispatchEffectiveCharacterScanAction(
                             sessionId = sessionId,
                             label = if (toTop) "有效效果扫描：返回列表顶部" else "有效效果扫描：查看下一页",

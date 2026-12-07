@@ -42,11 +42,12 @@ class AndroidLabyrinthNodeRelicStackResolver(
             return result
         }
 
+        val leftOriginX = resolveLeftOriginX(bitmap.width, bitmap.height, result)
         val entries = SLOT_RECTS.mapIndexedNotNull { index, referenceRect ->
-            val iconRect = ReferenceFitMapper.map(
+            val iconRect = mapLeftAnchoredRect(
                 frameWidth = bitmap.width,
                 frameHeight = bitmap.height,
-                referenceSize = STANDARD_REFERENCE,
+                originX = leftOriginX,
                 referenceRect = referenceRect,
             ) ?: return@mapIndexedNotNull null
             val panelSupport = panelSupport(bitmap, iconRect)
@@ -54,10 +55,10 @@ class AndroidLabyrinthNodeRelicStackResolver(
 
             val mark = classifyIcon(bitmap, iconRect) ?: return@mapIndexedNotNull null
             if (priorityMarks.isNotEmpty() && mark.label !in priorityMarks) return@mapIndexedNotNull null
-            val ocrDigitRect = ReferenceFitMapper.map(
+            val ocrDigitRect = mapLeftAnchoredRect(
                 frameWidth = bitmap.width,
                 frameHeight = bitmap.height,
-                referenceSize = STANDARD_REFERENCE,
+                originX = leftOriginX,
                 referenceRect = OCR_DIGIT_RECTS[index],
             ) ?: return@mapIndexedNotNull null
             val slotId = "node_relic_mark_${index + 1}"
@@ -66,10 +67,10 @@ class AndroidLabyrinthNodeRelicStackResolver(
             val text = read?.text
             val parsedOcr = text?.let(::parseStacks)
             val templateMatch = run {
-                val templateDigitRect = ReferenceFitMapper.map(
+                val templateDigitRect = mapLeftAnchoredRect(
                     frameWidth = bitmap.width,
                     frameHeight = bitmap.height,
-                    referenceSize = STANDARD_REFERENCE,
+                    originX = leftOriginX,
                     referenceRect = TEMPLATE_DIGIT_RECTS[index],
                 ) ?: return@mapIndexedNotNull null
                 val fingerprint = relicRoiFingerprint(bitmap, templateDigitRect)
@@ -197,6 +198,46 @@ class AndroidLabyrinthNodeRelicStackResolver(
         return Hsv(hue, saturation, maxValue)
     }
 
+    private fun resolveLeftOriginX(
+        frameWidth: Int,
+        frameHeight: Int,
+        result: LabyrinthEntryFrameResult,
+    ): Double {
+        val scale = minOf(
+            frameWidth.toDouble() / STANDARD_REFERENCE.width,
+            frameHeight.toDouble() / STANDARD_REFERENCE.height,
+        )
+        result.anchorMatches[EntryAnchorId.NODE_RELICS_STANDARD]
+            ?.takeIf { it.score >= 0.45 }
+            ?.rect
+            ?.let { return it.left - NODE_RELICS_REF_X * scale }
+        result.anchorMatches[EntryAnchorId.NODE_CHARACTERS_STANDARD]
+            ?.takeIf { it.score >= 0.45 }
+            ?.rect
+            ?.let { return it.left - NODE_CHARACTERS_REF_X * scale }
+        return ReferenceSafeEdgeMapper.primaryLeftOriginX(frameWidth, frameHeight, STANDARD_REFERENCE)
+    }
+
+    private fun mapLeftAnchoredRect(
+        frameWidth: Int,
+        frameHeight: Int,
+        originX: Double,
+        referenceRect: EntryReferenceRect,
+    ): EntryPixelRect? {
+        val scale = minOf(
+            frameWidth.toDouble() / STANDARD_REFERENCE.width,
+            frameHeight.toDouble() / STANDARD_REFERENCE.height,
+        )
+        val originY = (frameHeight - STANDARD_REFERENCE.height * scale) / 2.0
+        val left = (originX + referenceRect.x * scale).roundToInt()
+        val top = (originY + referenceRect.y * scale).roundToInt()
+        val right = (originX + (referenceRect.x + referenceRect.width) * scale).roundToInt()
+        val bottom = (originY + (referenceRect.y + referenceRect.height) * scale).roundToInt()
+        if (left < 0 || top < 0 || right > frameWidth || bottom > frameHeight) return null
+        if (right - left < 3 || bottom - top < 3) return null
+        return EntryPixelRect(left, top, right - left, bottom - top)
+    }
+
     private fun nearestMark(hue: Double): MarkHue? = MARK_HUES.minByOrNull { hueDistance(hue, it.hue) }
 
     private fun hueDistance(first: Double, second: Double): Double {
@@ -210,6 +251,8 @@ class AndroidLabyrinthNodeRelicStackResolver(
 
     private companion object {
         val STANDARD_REFERENCE = EntryReferenceSize(1920, 1080)
+        const val NODE_CHARACTERS_REF_X = 37.0
+        const val NODE_RELICS_REF_X = 170.0
 
         // Screenshot-derived layout for the compact bottom-left mark panel. Active mark cells are
         // spaced about 88 reference pixels apart. The circular info button occupies the next cell

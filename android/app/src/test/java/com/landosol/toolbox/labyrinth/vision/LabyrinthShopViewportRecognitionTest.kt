@@ -2,6 +2,7 @@ package com.landosol.toolbox.labyrinth.vision
 
 import com.landosol.toolbox.clanbattle.recognition.PixelImage
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 
@@ -147,8 +148,9 @@ class LabyrinthShopViewportRecognitionTest {
     private fun shopFrame(captureDirectory: String = "shoplog2"): PixelImage {
         val file = generateSequence(File(".").canonicalFile, File::getParentFile)
             .flatMap { sequenceOf(File(it, "$captureDirectory/frame/latest.jpg"), File(it, "extracted/$captureDirectory/frame/latest.jpg")) }
-            .first { it.isFile }
-        return pixelImage(file)
+            .firstOrNull { it.isFile }
+        assumeTrue("Local capture fixture $captureDirectory/frame/latest.jpg is not checked into CI", file != null)
+        return pixelImage(requireNotNull(file))
     }
 
     private fun pixelImage(file: File): PixelImage {

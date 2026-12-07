@@ -136,6 +136,14 @@ class LabyrinthRerollService : Service() {
             .build()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        if (!finished && observing) {
+            stopForLimit()
+        } else {
+            stopSelf(startId)
+        }
+    }
+
     override fun onDestroy() {
         if (!finished && observing) controller.stop()
         scope.cancel()

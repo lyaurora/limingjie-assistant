@@ -31,6 +31,9 @@ class LabyrinthFallbackTapsTest {
                             EntryReferenceMapping.FIT -> ReferenceFitMapper.map(
                                 frameWidth, frameHeight, definition.referenceSize, definition.referenceRect,
                             )
+                            EntryReferenceMapping.FIT_LEFT,
+                            EntryReferenceMapping.FIT_RIGHT,
+                            -> null
                         } ?: return@any false
                         tapX in rect.left until rect.left + rect.width &&
                             tapY in rect.top until rect.top + rect.height

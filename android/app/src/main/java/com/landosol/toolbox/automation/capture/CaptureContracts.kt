@@ -11,6 +11,11 @@ sealed interface CaptureState {
         val startedAt: Long,
         /** The real source display that receives gestures; never the MediaProjection output. */
         val gestureDisplayId: Int = DEFAULT_DISPLAY_ID,
+        /** Physical display size before optional 1080p capture downscaling. */
+        val physicalWidth: Int = width,
+        val physicalHeight: Int = height,
+        /** Symmetric horizontal cutout safe inset expressed in capture pixels. */
+        val safeHorizontalInsetPx: Int = 0,
     ) : CaptureState
     data class Stopped(val reason: String) : CaptureState
 

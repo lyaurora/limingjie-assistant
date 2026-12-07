@@ -41,7 +41,10 @@ class EntryTemplatePrescalerTest {
                     referenceSize = definition.referenceSize,
                     referenceRect = definition.referenceRect,
                 )
-                EntryReferenceMapping.FIT -> ReferenceFitMapper.map(
+                EntryReferenceMapping.FIT,
+                EntryReferenceMapping.FIT_LEFT,
+                EntryReferenceMapping.FIT_RIGHT,
+                -> ReferenceFitMapper.map(
                     frameWidth = 1280,
                     frameHeight = 720,
                     referenceSize = definition.referenceSize,

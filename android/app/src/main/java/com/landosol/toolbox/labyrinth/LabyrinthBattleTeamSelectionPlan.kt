@@ -463,6 +463,13 @@ internal fun labyrinthBattleRosterFilterRecoveryStep(
     )
 }
 
+/** Maps the battle-roster scroll X (1440 on 1920x1080) inside the centred 16:9 dialog viewport. */
+internal fun labyrinthBattleRosterScrollX(frameWidth: Int, frameHeight: Int): Float {
+    val scale = minOf(frameWidth / 1920f, frameHeight / 1080f)
+    val offsetX = (frameWidth - 1920f * scale) / 2f
+    return offsetX + 1440f * scale
+}
+
 internal fun labyrinthBattleRosterScrollStep(
     observation: LabyrinthBattleTeamObservation,
     frameWidth: Int,
@@ -477,8 +484,9 @@ internal fun labyrinthBattleRosterScrollStep(
     ) return null
     // Keep at least one card-height of overlap, particularly in the short Boss viewport.
     // Returning to the top reverses the same in-roster gesture; neither end crosses tabs.
-    val upper = ScreenPoint(frameWidth * 0.75f, frameHeight * if (observation.bossTeamIndex != null) 0.50f else 0.43f)
-    val lower = ScreenPoint(frameWidth * 0.75f, frameHeight * 0.67f)
+    val scrollX = labyrinthBattleRosterScrollX(frameWidth, frameHeight)
+    val upper = ScreenPoint(scrollX, frameHeight * if (observation.bossTeamIndex != null) 0.50f else 0.43f)
+    val lower = ScreenPoint(scrollX, frameHeight * 0.67f)
     val toTop = direction == LabyrinthBattleRosterScrollDirection.TO_TOP
     val defaultLabel = if (toTop) "下滑角色列表，返回顶部查找" else "上滑角色列表，查找下方角色"
     return LabyrinthBattleTeamExecutionStep(

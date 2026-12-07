@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 class MediaProjectionCaptureService : Service() {
     private val projectionManager by lazy {
@@ -64,6 +65,8 @@ class MediaProjectionCaptureService : Service() {
     private var frameThread: HandlerThread? = null
     private var lastFrameAt = 0L
     private var captureStartedAt = 0L
+    /** Physical display size captured at session start, kept separate from downscaled ImageReader size. */
+    private var physicalCaptureSize: Pair<Int, Int>? = null
     private val rotationGate = CaptureTransientRotationGate()
     /** ImageReader buffers must not be closed while a callback is copying a frame. */
     private val captureLock = Any()
@@ -150,7 +153,7 @@ class MediaProjectionCaptureService : Service() {
      */
     private fun awaitStableInitialDisplay(mediaProjection: MediaProjection, thread: HandlerThread) {
         val handler = Handler(thread.looper)
-        val stabilityGate = CaptureDisplayStabilityGate()
+        val stabilityGate = CaptureDisplayStabilityGate(maxSamples = INITIAL_DISPLAY_MAX_SAMPLES)
         val sampler = object : Runnable {
             override fun run() {
                 if (projection !== mediaProjection || virtualDisplay != null) return
@@ -179,13 +182,13 @@ class MediaProjectionCaptureService : Service() {
         snapshot.first ?: return
         val thread = snapshot.second ?: return
         val metrics = currentDisplayMetrics()
-        val readerSize = synchronized(captureLock) {
-            imageReader?.let { reader -> reader.width to reader.height }
+        val trackedPhysicalSize = synchronized(captureLock) {
+            physicalCaptureSize ?: imageReader?.let { reader -> reader.width to reader.height }
         } ?: return
         applyRotationDecision(
             rotationGate.observe(
-                captureWidth = readerSize.first,
-                captureHeight = readerSize.second,
+                captureWidth = trackedPhysicalSize.first,
+                captureHeight = trackedPhysicalSize.second,
                 displayWidth = metrics.width,
                 displayHeight = metrics.height,
                 nowMillis = System.currentTimeMillis(),
@@ -245,11 +248,22 @@ class MediaProjectionCaptureService : Service() {
         metrics: CaptureDisplayMetrics = currentDisplayMetrics(),
     ) {
         synchronized(captureLock) {
-            val width = metrics.width
-            val height = metrics.height
-            val density = metrics.densityDpi
-            Log.i("LandosolCapture", "configure-display width=$width height=$height densityDpi=$density flags=${captureDisplayFlags()} elapsedMillis=${SystemClock.elapsedRealtime()}")
-            require(width > 0 && height > 0) { "系统返回了无效的屏幕尺寸" }
+            val physicalWidth = metrics.width
+            val physicalHeight = metrics.height
+            require(physicalWidth > 0 && physicalHeight > 0) { "系统返回了无效的屏幕尺寸" }
+            val (width, height) = computeCaptureSize(physicalWidth, physicalHeight)
+            val density = (metrics.densityDpi.toDouble() * height / physicalHeight)
+                .roundToInt()
+                .coerceAtLeast(120)
+            val captureSafeInset = (metrics.safeHorizontalInsetPx.toDouble() * height / physicalHeight)
+                .roundToInt()
+                .coerceAtLeast(0)
+            Log.i(
+                "LandosolCapture",
+                "configure-display physical=${physicalWidth}x$physicalHeight capture=${width}x$height " +
+                    "densityDpi=$density safeInsetX=$captureSafeInset flags=${captureDisplayFlags()} " +
+                    "elapsedMillis=${SystemClock.elapsedRealtime()}",
+            )
 
             val handler = Handler(thread.looper)
             val reader = ImageReader.newInstance(
@@ -282,6 +296,7 @@ class MediaProjectionCaptureService : Service() {
                 existingDisplay.setSurface(reader.surface)
             }
             imageReader = reader
+            physicalCaptureSize = physicalWidth to physicalHeight
             if (oldReader !== reader) {
                 oldReader?.close()
             }
@@ -296,6 +311,9 @@ class MediaProjectionCaptureService : Service() {
                     // MediaProjection's VirtualDisplay is only the capture output. Input must
                     // target the real display being mirrored, not this synthetic display id.
                     gestureDisplayId = Display.DEFAULT_DISPLAY,
+                    physicalWidth = physicalWidth,
+                    physicalHeight = physicalHeight,
+                    safeHorizontalInsetPx = captureSafeInset,
                 ),
             )
         }
@@ -304,18 +322,43 @@ class MediaProjectionCaptureService : Service() {
     @Suppress("DEPRECATION")
     private fun currentDisplayMetrics(): CaptureDisplayMetrics {
         val defaultDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+        val displayCutoutInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            defaultDisplay?.cutout?.let { maxOf(it.safeInsetLeft, it.safeInsetRight) } ?: 0
+        } else {
+            0
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val maxMetrics = windowManager.maximumWindowMetrics
+            val bounds = maxMetrics.bounds
+            val insetCutout = maxMetrics.windowInsets.displayCutout
+                ?.let { maxOf(it.safeInsetLeft, it.safeInsetRight) } ?: 0
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return CaptureDisplayMetrics(
+                    width = bounds.width(),
+                    height = bounds.height(),
+                    densityDpi = resources.displayMetrics.densityDpi,
+                    safeHorizontalInsetPx = maxOf(displayCutoutInset, insetCutout),
+                )
+            }
+        }
         if (defaultDisplay != null) {
             val metrics = DisplayMetrics().also(defaultDisplay::getRealMetrics)
             if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
-                return CaptureDisplayMetrics(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+                return CaptureDisplayMetrics(
+                    width = metrics.widthPixels,
+                    height = metrics.heightPixels,
+                    densityDpi = metrics.densityDpi,
+                    safeHorizontalInsetPx = displayCutoutInset,
+                )
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            return CaptureDisplayMetrics(bounds.width(), bounds.height(), resources.displayMetrics.densityDpi)
-        }
         val metrics = DisplayMetrics().also(windowManager.defaultDisplay::getRealMetrics)
-        return CaptureDisplayMetrics(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+        return CaptureDisplayMetrics(
+            width = metrics.widthPixels,
+            height = metrics.heightPixels,
+            densityDpi = metrics.densityDpi,
+            safeHorizontalInsetPx = displayCutoutInset,
+        )
     }
 
     private fun onImageAvailable(source: ImageReader) {
@@ -332,9 +375,12 @@ class MediaProjectionCaptureService : Service() {
             null
         } else {
             val metrics = currentDisplayMetrics()
+            val trackedPhysical = synchronized(captureLock) {
+                physicalCaptureSize ?: (source.width to source.height)
+            }
             rotationGate.observe(
-                captureWidth = source.width,
-                captureHeight = source.height,
+                captureWidth = trackedPhysical.first,
+                captureHeight = trackedPhysical.second,
                 displayWidth = metrics.width,
                 displayHeight = metrics.height,
                 nowMillis = now,
@@ -436,6 +482,7 @@ class MediaProjectionCaptureService : Service() {
             imageReader?.setOnImageAvailableListener(null, null)
             imageReader?.close()
             imageReader = null
+            physicalCaptureSize = null
             virtualDisplay?.release()
             virtualDisplay = null
             callback?.let { projection?.unregisterCallback(it) }
@@ -493,6 +540,7 @@ class MediaProjectionCaptureService : Service() {
          */
         private const val FRAME_INTERVAL_MILLIS = 300L
         private const val INITIAL_DISPLAY_SAMPLE_INTERVAL_MILLIS = 100L
+        private const val INITIAL_DISPLAY_MAX_SAMPLES = 45
         /** Lets the grace deadline pass before the re-check, so the gate is sure to have expired. */
         private const val ROTATION_RECHECK_SLACK_MILLIS = 500L
         private const val LOG_TAG = "LandosolCapture"
@@ -528,7 +576,27 @@ internal data class CaptureDisplayMetrics(
     val width: Int,
     val height: Int,
     val densityDpi: Int,
+    val safeHorizontalInsetPx: Int = 0,
 )
+
+/**
+ * Downscales high-DPI phone displays (such as 2800x1260 or 3200x1440) proportionally to a 1080 px
+ * short edge so 1920x1080 templates match 1:1 and per-frame memory stays bounded. Displays already
+ * at or below 1080 px short edge keep their exact native size.
+ */
+internal fun computeCaptureSize(physicalWidth: Int, physicalHeight: Int): Pair<Int, Int> {
+    if (physicalWidth <= 0 || physicalHeight <= 0) return physicalWidth to physicalHeight
+    val shortEdge = minOf(physicalWidth, physicalHeight)
+    if (shortEdge <= 1080) return physicalWidth to physicalHeight
+    val scale = 1080.0 / shortEdge
+    val scaledWidth = (((physicalWidth * scale).roundToInt() + 1) / 2 * 2).coerceAtLeast(2)
+    val scaledHeight = (((physicalHeight * scale).roundToInt() + 1) / 2 * 2).coerceAtLeast(2)
+    return if (physicalWidth >= physicalHeight) {
+        scaledWidth to 1080
+    } else {
+        1080 to scaledHeight
+    }
+}
 
 /** Pure state gate kept separate so the portrait-to-landscape startup race is JVM-testable. */
 internal class CaptureDisplayStabilityGate(
@@ -739,6 +807,8 @@ object CaptureStateRegistry {
     private val state = MutableStateFlow<CaptureState>(CaptureState.Idle)
     @Volatile
     private var lastStopReason: String? = null
+    @Volatile
+    private var activityCutoutInsetRatio: Double = 0.0
 
     fun observe(): StateFlow<CaptureState> = state.asStateFlow()
 
@@ -753,6 +823,35 @@ object CaptureStateRegistry {
      */
     fun captureSize(): Pair<Int, Int>? =
         (state.value as? CaptureState.Running)?.let { it.width to it.height }
+
+    /** Maps capture-pixel gesture coordinates back to the physical display when downscaling is active. */
+    fun gestureScale(): Pair<Float, Float> {
+        val running = state.value as? CaptureState.Running ?: return 1f to 1f
+        if (running.width <= 0 || running.height <= 0 ||
+            running.physicalWidth <= 0 || running.physicalHeight <= 0
+        ) return 1f to 1f
+        return (running.physicalWidth.toFloat() / running.width) to
+            (running.physicalHeight.toFloat() / running.height)
+    }
+
+    /** Symmetric horizontal cutout safe inset expressed in pixels of the given frame size. */
+    fun safeHorizontalInsetPx(frameWidth: Int, frameHeight: Int): Int {
+        if (frameWidth <= 0 || frameHeight <= 0) return 0
+        val running = state.value as? CaptureState.Running
+        if (running != null && running.safeHorizontalInsetPx > 0 && running.height > 0) {
+            return (running.safeHorizontalInsetPx.toDouble() * frameHeight / running.height)
+                .roundToInt()
+                .coerceAtLeast(0)
+        }
+        val ratio = activityCutoutInsetRatio
+        return if (ratio > 0.0) (ratio * frameHeight).roundToInt().coerceAtLeast(0) else 0
+    }
+
+    internal fun updateActivityCutout(safeHorizontalInsetPx: Int, displayHeightPx: Int) {
+        if (safeHorizontalInsetPx > 0 && displayHeightPx > 0) {
+            activityCutoutInsetRatio = safeHorizontalInsetPx.toDouble() / displayHeightPx
+        }
+    }
 
     fun lastStopReason(): String? = lastStopReason
 

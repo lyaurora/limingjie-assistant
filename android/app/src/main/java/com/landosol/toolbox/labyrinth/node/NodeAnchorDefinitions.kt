@@ -81,6 +81,14 @@ object NodeAnchorDefinitions {
      * old `visibleNodeRects() -> offsetInside()` flow discarded column 4 before those offsets were
      * ever tried, making an already-visible 204xx node impossible to classify.
      */
+    /**
+     * Real ultra-wide Android screens (e.g. 2400x1080) render map nodes at the exact height-scaled
+     * 280x350 geometry of [STANDARD_REFERENCE]. Keep [WIDE_REFERENCE] only for the legacy 2780x1264
+     * MuMu emulator layout where node boxes were cut at 300x390.
+     */
+    private fun usesLegacyWideReference(frameWidth: Int, frameHeight: Int): Boolean =
+        frameWidth == WIDE_REFERENCE.width && frameHeight == WIDE_REFERENCE.height
+
     fun getNodeIconRectAtOffset(
         def: NodeIconDef,
         frameWidth: Int,
@@ -89,7 +97,7 @@ object NodeAnchorDefinitions {
         offsetY: Int,
     ): EntryPixelRect? {
         require(frameWidth > 0 && frameHeight > 0)
-        val useWideReference = frameWidth.toDouble() / frameHeight > WIDE_ASPECT_THRESHOLD
+        val useWideReference = usesLegacyWideReference(frameWidth, frameHeight)
         val reference = if (useWideReference) WIDE_REFERENCE else STANDARD_REFERENCE
         val referenceRect = if (useWideReference) def.wide else def.standard
         val scale = minOf(
@@ -113,7 +121,7 @@ object NodeAnchorDefinitions {
         frameHeight: Int,
     ): EntryPixelRect? {
         require(frameWidth > 0 && frameHeight > 0)
-        val useWideReference = frameWidth.toDouble() / frameHeight > WIDE_ASPECT_THRESHOLD
+        val useWideReference = usesLegacyWideReference(frameWidth, frameHeight)
         val reference = if (useWideReference) WIDE_REFERENCE else STANDARD_REFERENCE
         val referenceRect = if (useWideReference) def.wide else def.standard
         return ReferenceFitMapper.map(
@@ -132,7 +140,7 @@ object NodeAnchorDefinitions {
         frameWidth: Int,
         frameHeight: Int,
     ): List<Pair<Int, Int>> {
-        val scale = if (frameWidth.toDouble() / frameHeight > WIDE_ASPECT_THRESHOLD) {
+        val scale = if (usesLegacyWideReference(frameWidth, frameHeight)) {
             frameHeight.toDouble() / WIDE_REFERENCE.height
         } else {
             frameHeight.toDouble() / STANDARD_REFERENCE.height
@@ -180,7 +188,7 @@ object NodeAnchorDefinitions {
         frameWidth: Int,
         frameHeight: Int,
     ): List<Pair<Int, Int>> {
-        val scale = if (frameWidth.toDouble() / frameHeight > WIDE_ASPECT_THRESHOLD) {
+        val scale = if (usesLegacyWideReference(frameWidth, frameHeight)) {
             frameHeight.toDouble() / WIDE_REFERENCE.height
         } else {
             frameHeight.toDouble() / STANDARD_REFERENCE.height
@@ -204,8 +212,6 @@ object NodeAnchorDefinitions {
         val standard: EntryReferenceRect,
         val wide: EntryReferenceRect,
     )
-
-    private const val WIDE_ASPECT_THRESHOLD = 2.0
 
     private val SPECIAL_NODE_RECTS = listOf(
         NodeSpecialDef(

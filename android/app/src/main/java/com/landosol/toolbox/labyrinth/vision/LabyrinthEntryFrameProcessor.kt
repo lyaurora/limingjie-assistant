@@ -1,5 +1,6 @@
 package com.landosol.toolbox.labyrinth.vision
 
+import com.landosol.toolbox.automation.capture.CaptureStateRegistry
 import com.landosol.toolbox.labyrinth.node.FinalBossPlatformLocator
 import com.landosol.toolbox.labyrinth.node.FinalBossPlatformMatch
 
@@ -339,6 +340,8 @@ data class EntryReferenceRect(val x: Int, val y: Int, val width: Int, val height
 enum class EntryReferenceMapping {
     COVER,
     FIT,
+    FIT_LEFT,
+    FIT_RIGHT,
 }
 
 data class EntryPixelRect(val left: Int, val top: Int, val width: Int, val height: Int) {
@@ -782,6 +785,22 @@ class LabyrinthEntryFrameProcessor(
                 EntryReferenceMapping.FIT,
             )
 
+        fun standardLeft(id: String, x: Int, y: Int, width: Int, height: Int) =
+            EntryAnchorDefinition(
+                id,
+                STANDARD_REFERENCE,
+                EntryReferenceRect(x, y, width, height),
+                EntryReferenceMapping.FIT_LEFT,
+            )
+
+        fun standardRight(id: String, x: Int, y: Int, width: Int, height: Int) =
+            EntryAnchorDefinition(
+                id,
+                STANDARD_REFERENCE,
+                EntryReferenceRect(x, y, width, height),
+                EntryReferenceMapping.FIT_RIGHT,
+            )
+
         val DEFINITIONS = listOf(
             wide(EntryAnchorId.TITLE_LOGO, 952, 754, 847, 323),
             wide(EntryAnchorId.TITLE_TAP_PROMPT, 1152, 1129, 478, 70),
@@ -920,6 +939,7 @@ class LabyrinthEntryFrameProcessor(
             standard(EntryAnchorId.BATTLE_IN_PROGRESS_MENU_BUTTON, 1700, 36, 192, 50),
             standard(EntryAnchorId.BATTLE_RESULT_REWARD_BANNER, 700, 270, 540, 82),
             standard(EntryAnchorId.BATTLE_RESULT_NEXT_BUTTON, 1452, 946, 388, 92),
+            standard(EntryAnchorId.BATTLE_RESULT_NEXT_BUTTON, 1452, 948, 388, 92),
             // Current 1920x1080 client Boss settlement pages place the same "下一步" button
             // about 40 px left and 20 px lower, with a slightly wider frame. Keep both fixed
             // candidates instead of widening one ROI so the template is not distorted.
@@ -950,6 +970,21 @@ class LabyrinthEntryFrameProcessor(
             // Centred dialog: both rects are centred on x=960, measured off the 2026-09-22 report.
             standard(EntryAnchorId.RELIC_EFFECT_RESULT_TITLE, 810, 262, 300, 62),
             standard(EntryAnchorId.RELIC_EFFECT_RESULT_CLOSE, 750, 690, 415, 102),
+            // Ultra-wide phone HUD anchors (aspect > 1.85, e.g. 20:9 2400x1080): Unity keeps
+            // dialogs centered in 16:9 (handled by standard() above) while anchoring corner HUD
+            // elements to the symmetric horizontal safe area. Skipped on 16:9 frames.
+            standardLeft(EntryAnchorId.HOME_LEVEL, 40, 53, 99, 35),
+            standardLeft(EntryAnchorId.ADVENTURE_HEADER_STANDARD, 0, 0, 294, 110),
+            standardLeft(EntryAnchorId.NODE_HEADER_STANDARD, 120, 25, 295, 70),
+            standardLeft(EntryAnchorId.NODE_CHARACTERS_STANDARD, 37, 927, 115, 126),
+            standardLeft(EntryAnchorId.NODE_RELICS_STANDARD, 170, 927, 135, 126),
+            standardRight(EntryAnchorId.LABYRINTH_ENTRY, 1640, 840, 190, 55),
+            standardRight(EntryAnchorId.DAWN_START_STANDARD, 1118, 578, 130, 58),
+            standardRight(EntryAnchorId.DAWN_ACTIVE_STANDARD, 1114, 528, 126, 45),
+            standardRight(EntryAnchorId.DAWN_TICKET_LABEL_STANDARD, 989, 655, 266, 45),
+            standardRight(EntryAnchorId.NODE_RETREAT_STANDARD, 1200, 928, 323, 95),
+            standardRight(EntryAnchorId.NODE_RETURN_STANDARD, 1550, 928, 320, 95),
+            standardRight(EntryAnchorId.BATTLE_IN_PROGRESS_MENU_BUTTON, 1700, 36, 192, 50),
         )
         val DEFINITIONS_BY_ID = DEFINITIONS.groupBy(EntryAnchorDefinition::id)
     }
@@ -970,22 +1005,35 @@ internal fun measureLabyrinthEntryAnchors(
     return LabyrinthEntryFrameProcessor.DEFINITIONS_BY_ID.mapValues { (id, definitions) ->
         val template = templates.values[id]
             ?: return@mapValues null
-        definitions.mapNotNull { definition ->
-            val mapped = when (definition.mapping) {
-                EntryReferenceMapping.COVER -> ReferenceCoverMapper.map(
-                    frameWidth = frame.width,
-                    frameHeight = frame.height,
-                    referenceSize = definition.referenceSize,
-                    referenceRect = definition.referenceRect,
+        definitions.flatMap { definition ->
+            val rects = when (definition.mapping) {
+                EntryReferenceMapping.COVER -> listOfNotNull(
+                    ReferenceCoverMapper.map(
+                        frameWidth = frame.width,
+                        frameHeight = frame.height,
+                        referenceSize = definition.referenceSize,
+                        referenceRect = definition.referenceRect,
+                    ),
                 )
-                EntryReferenceMapping.FIT -> ReferenceFitMapper.map(
+                EntryReferenceMapping.FIT -> listOfNotNull(
+                    ReferenceFitMapper.map(
+                        frameWidth = frame.width,
+                        frameHeight = frame.height,
+                        referenceSize = definition.referenceSize,
+                        referenceRect = definition.referenceRect,
+                    ),
+                )
+                EntryReferenceMapping.FIT_LEFT,
+                EntryReferenceMapping.FIT_RIGHT,
+                -> ReferenceSafeEdgeMapper.mapCandidates(
                     frameWidth = frame.width,
                     frameHeight = frame.height,
                     referenceSize = definition.referenceSize,
                     referenceRect = definition.referenceRect,
+                    mapping = definition.mapping,
                 )
             }
-            mapped?.let { rect ->
+            rects.map { rect ->
                 EntryAnchorMatch(
                     score = matcher.score(
                         frame,
@@ -1046,6 +1094,108 @@ object ReferenceFitMapper {
         if (right - left < 3 || bottom - top < 3) return null
         return EntryPixelRect(left, top, right - left, bottom - top)
     }
+}
+
+/**
+ * Maps 16:9 edge-anchored HUD controls onto ultra-wide Android screens (e.g. 20:9 phones where
+ * PCR renders backgrounds full-screen while keeping left/right corner HUD elements inset by the
+ * symmetric horizontal safe area). Returns no candidates on 16:9 or narrower frames so standard
+ * paths remain bit-identical.
+ */
+object ReferenceSafeEdgeMapper {
+    const val WIDE_ASPECT_THRESHOLD = 1.85
+    const val FALLBACK_WIDE_HUD_WIDTH_AT_1080 = 2186.0
+
+    fun isWideFrame(frameWidth: Int, frameHeight: Int): Boolean =
+        frameWidth > 0 && frameHeight > 0 &&
+            frameWidth.toDouble() / frameHeight > WIDE_ASPECT_THRESHOLD
+
+    fun candidateInsets(
+        frameWidth: Int,
+        frameHeight: Int,
+        referenceSize: EntryReferenceSize,
+        reportedInsetPx: Int = CaptureStateRegistry.safeHorizontalInsetPx(frameWidth, frameHeight),
+    ): List<Double> {
+        if (!isWideFrame(frameWidth, frameHeight)) return emptyList()
+        val scale = minOf(
+            frameWidth.toDouble() / referenceSize.width,
+            frameHeight.toDouble() / referenceSize.height,
+        )
+        val maxInset = ((frameWidth - referenceSize.width * scale) / 2.0).coerceAtLeast(0.0)
+        val fallbackInset = ((frameWidth - FALLBACK_WIDE_HUD_WIDTH_AT_1080 * scale) / 2.0)
+            .coerceIn(0.0, maxInset)
+        val result = ArrayList<Double>(2)
+        if (reportedInsetPx > 0) {
+            val clamped = reportedInsetPx.toDouble().coerceIn(0.0, maxInset)
+            result += clamped
+            if (abs(clamped - fallbackInset) > 10.0) result += fallbackInset
+        } else {
+            result += fallbackInset
+            if (fallbackInset > 10.0) result += 0.0
+        }
+        return result
+    }
+
+    fun primaryLeftOriginX(
+        frameWidth: Int,
+        frameHeight: Int,
+        referenceSize: EntryReferenceSize,
+        reportedInsetPx: Int = CaptureStateRegistry.safeHorizontalInsetPx(frameWidth, frameHeight),
+    ): Double {
+        val scale = minOf(
+            frameWidth.toDouble() / referenceSize.width,
+            frameHeight.toDouble() / referenceSize.height,
+        )
+        if (!isWideFrame(frameWidth, frameHeight)) {
+            return (frameWidth - referenceSize.width * scale) / 2.0
+        }
+        return candidateInsets(frameWidth, frameHeight, referenceSize, reportedInsetPx).firstOrNull()
+            ?: ((frameWidth - referenceSize.width * scale) / 2.0)
+    }
+
+    fun mapAtInset(
+        frameWidth: Int,
+        frameHeight: Int,
+        referenceSize: EntryReferenceSize,
+        referenceRect: EntryReferenceRect,
+        mapping: EntryReferenceMapping,
+        insetX: Double,
+    ): EntryPixelRect? {
+        require(frameWidth > 0 && frameHeight > 0)
+        val scale = minOf(
+            frameWidth.toDouble() / referenceSize.width,
+            frameHeight.toDouble() / referenceSize.height,
+        )
+        val originX = when (mapping) {
+            EntryReferenceMapping.FIT_LEFT -> insetX
+            EntryReferenceMapping.FIT_RIGHT -> frameWidth - insetX - referenceSize.width * scale
+            else -> (frameWidth - referenceSize.width * scale) / 2.0
+        }
+        val originY = (frameHeight - referenceSize.height * scale) / 2.0
+        val left = (originX + referenceRect.x * scale).roundToInt()
+        val top = (originY + referenceRect.y * scale).roundToInt()
+        val right = (originX + (referenceRect.x + referenceRect.width) * scale).roundToInt()
+        val bottom = (originY + (referenceRect.y + referenceRect.height) * scale).roundToInt()
+        if (left < 0 || top < 0 || right > frameWidth || bottom > frameHeight) return null
+        if (right - left < 3 || bottom - top < 3) return null
+        return EntryPixelRect(left, top, right - left, bottom - top)
+    }
+
+    fun mapCandidates(
+        frameWidth: Int,
+        frameHeight: Int,
+        referenceSize: EntryReferenceSize,
+        referenceRect: EntryReferenceRect,
+        mapping: EntryReferenceMapping,
+        reportedInsetPx: Int = CaptureStateRegistry.safeHorizontalInsetPx(frameWidth, frameHeight),
+    ): List<EntryPixelRect> = candidateInsets(
+        frameWidth = frameWidth,
+        frameHeight = frameHeight,
+        referenceSize = referenceSize,
+        reportedInsetPx = reportedInsetPx,
+    ).mapNotNull { inset ->
+        mapAtInset(frameWidth, frameHeight, referenceSize, referenceRect, mapping, inset)
+    }.distinct()
 }
 
 /**
