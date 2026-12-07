@@ -55,6 +55,9 @@ android {
         getByName("debug") {
             if (!debugKeystorePath.isNullOrBlank()) {
                 storeFile = rootProject.file(debugKeystorePath)
+                if (debugKeystorePath.endsWith(".p12", ignoreCase = true)) {
+                    storeType = "PKCS12"
+                }
             }
         }
     }

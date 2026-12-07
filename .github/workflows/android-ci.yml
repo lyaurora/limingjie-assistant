@@ -26,9 +26,9 @@ jobs:
           LIMINGJIE_DEBUG_KEYSTORE_BASE64: ${{ secrets.LIMINGJIE_DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$LIMINGJIE_DEBUG_KEYSTORE_BASE64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$LIMINGJIE_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-            chmod 600 "$HOME/.android/debug.keystore"
+            printf '%s' "$LIMINGJIE_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/limingjie-debug-signing.p12"
+            chmod 600 "$RUNNER_TEMP/limingjie-debug-signing.p12"
+            printf '\ndebug.keystore=%s\n' "$RUNNER_TEMP/limingjie-debug-signing.p12" >> android/local.properties
           fi
 
       - name: Verify Android project
@@ -45,6 +45,18 @@ jobs:
         run: |
           ./gradlew -PcoexistSuffix=.phone20x9 :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/phone-apks/app-phone-debug.apk"
+
+      - name: Verify APK signing certificate
+        run: |
+          set -o pipefail
+          if [ -f "$RUNNER_TEMP/limingjie-debug-signing.p12" ]; then
+            signer_tool=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+            expected_signer=$(openssl pkcs12 -in "$RUNNER_TEMP/limingjie-debug-signing.p12" -passin pass:android -clcerts -nokeys 2>/dev/null | openssl x509 -outform DER | sha256sum | cut -d ' ' -f 1)
+            for apk_file in "$RUNNER_TEMP"/phone-apks/*.apk; do
+              actual_signer=$("$signer_tool" verify --print-certs "$apk_file" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+              test "$actual_signer" = "$expected_signer"
+            done
+          fi
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
