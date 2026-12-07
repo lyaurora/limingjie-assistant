@@ -65,7 +65,8 @@ jobs:
             signer_tool=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
             expected_signer=$(openssl pkcs12 -in "$RUNNER_TEMP/limingjie-debug-signing.p12" -passin pass:android -clcerts -nokeys 2>/dev/null | openssl x509 -outform DER | sha256sum | cut -d ' ' -f 1)
             for apk_file in "$RUNNER_TEMP"/phone-apks/*.apk; do
-              actual_signer=$("$signer_tool" verify --print-certs "$apk_file" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+              "$signer_tool" verify --print-certs-pem "$apk_file" > "$RUNNER_TEMP/limingjie-apk-certificates.pem"
+              actual_signer=$(openssl x509 -in "$RUNNER_TEMP/limingjie-apk-certificates.pem" -outform DER | sha256sum | cut -d ' ' -f 1)
               printf 'APK certificate: %s\nExpected certificate: %s\n' "$actual_signer" "$expected_signer"
               test "$actual_signer" = "$expected_signer"
             done
