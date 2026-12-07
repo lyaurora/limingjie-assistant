@@ -7,6 +7,7 @@ import com.landosol.toolbox.account.AccountRepository
 import com.landosol.toolbox.account.SelectedAccountServer
 import com.landosol.toolbox.automation.AutomationAction
 import com.landosol.toolbox.automation.AutomationActionResult
+import com.landosol.toolbox.automation.AutomationMode
 import com.landosol.toolbox.automation.AutomationSessionManager
 import com.landosol.toolbox.automation.GameClientLaunchGate
 import com.landosol.toolbox.automation.GameClientResolution

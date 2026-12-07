@@ -376,7 +376,9 @@ class LabyrinthEntryActionPlanner(
                     characterAcquisitionActive = true
                     joinedPageDetected = false
                     joinedCloseRequested = false
-                    planCharacterAcquisition(state, nowMillis, frameWidth, frameHeight)
+                    planCharacterAcquisition(
+                        state, nowMillis, frameWidth, frameHeight, anchorScores, anchorMatches, openingInviteEnabled,
+                    )
                 }
             }
 
