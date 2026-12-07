@@ -31,6 +31,18 @@ jobs:
             printf '\ndebug.keystore=%s\n' "$RUNNER_TEMP/limingjie-debug-signing.p12" >> android/local.properties
           fi
 
+      - name: Check debug signing configuration
+        working-directory: android
+        run: |
+          set -o pipefail
+          if [ -f "$RUNNER_TEMP/limingjie-debug-signing.p12" ]; then
+            ./gradlew -q :app:signingReport | tee "$RUNNER_TEMP/limingjie-signing-report.txt"
+            expected_signer=$(openssl pkcs12 -in "$RUNNER_TEMP/limingjie-debug-signing.p12" -passin pass:android -clcerts -nokeys 2>/dev/null | openssl x509 -outform DER | sha256sum | cut -d ' ' -f 1)
+            actual_signer=$(awk '/^SHA-256: / {gsub(":", "", $2); print tolower($2); exit}' "$RUNNER_TEMP/limingjie-signing-report.txt")
+            printf 'Configured certificate: %s\nExpected certificate: %s\n' "$actual_signer" "$expected_signer"
+            test "$actual_signer" = "$expected_signer"
+          fi
+
       - name: Verify Android project
         working-directory: android
         run: ./gradlew lintDebug testDebugUnitTest assembleDebug
@@ -54,6 +66,7 @@ jobs:
             expected_signer=$(openssl pkcs12 -in "$RUNNER_TEMP/limingjie-debug-signing.p12" -passin pass:android -clcerts -nokeys 2>/dev/null | openssl x509 -outform DER | sha256sum | cut -d ' ' -f 1)
             for apk_file in "$RUNNER_TEMP"/phone-apks/*.apk; do
               actual_signer=$("$signer_tool" verify --print-certs "$apk_file" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+              printf 'APK certificate: %s\nExpected certificate: %s\n' "$actual_signer" "$expected_signer"
               test "$actual_signer" = "$expected_signer"
             done
           fi

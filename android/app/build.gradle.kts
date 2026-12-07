@@ -52,9 +52,12 @@ android {
     }
 
     signingConfigs {
-        getByName("debug") {
-            if (!debugKeystorePath.isNullOrBlank()) {
+        if (!debugKeystorePath.isNullOrBlank()) {
+            create("localDebug") {
                 storeFile = rootProject.file(debugKeystorePath)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
                 if (debugKeystorePath.endsWith(".p12", ignoreCase = true)) {
                     storeType = "PKCS12"
                 }
@@ -63,6 +66,11 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            if (!debugKeystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("localDebug")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
