@@ -5292,7 +5292,9 @@ class LabyrinthEntryRecognitionSession(
 
     private fun shopSwipeAction(frameWidth: Int, frameHeight: Int, up: Boolean, short: Boolean = false): AutomationAction.Swipe? {
         if (frameWidth <= 0 || frameHeight <= 0) return null
-        val x = SHOP_SWIPE_X_RATIO * frameWidth
+        val scale = minOf(frameWidth / 1920f, frameHeight / 1080f)
+        val offsetX = (frameWidth - 1920f * scale) / 2f
+        val x = offsetX + (1920f * SHOP_SWIPE_X_RATIO) * scale
         val yTop = SHOP_SWIPE_TOP_Y_RATIO * frameHeight
         val yBottom = SHOP_SWIPE_BOTTOM_Y_RATIO * frameHeight
         return AutomationAction.Swipe(

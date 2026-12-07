@@ -327,18 +327,34 @@ class MediaProjectionCaptureService : Service() {
         } else {
             0
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val maxMetrics = windowManager.maximumWindowMetrics
-            val bounds = maxMetrics.bounds
-            val insetCutout = maxMetrics.windowInsets.displayCutout
-                ?.let { maxOf(it.safeInsetLeft, it.safeInsetRight) } ?: 0
-            if (bounds.width() > 0 && bounds.height() > 0) {
-                return CaptureDisplayMetrics(
-                    width = bounds.width(),
-                    height = bounds.height(),
-                    densityDpi = resources.displayMetrics.densityDpi,
-                    safeHorizontalInsetPx = maxOf(displayCutoutInset, insetCutout),
-                )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && defaultDisplay != null) {
+            val maxMetrics = runCatching {
+                val windowContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    createWindowContext(
+                        defaultDisplay,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null,
+                    )
+                } else {
+                    createDisplayContext(defaultDisplay).createWindowContext(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null,
+                    )
+                }
+                windowContext.getSystemService(WindowManager::class.java)?.maximumWindowMetrics
+            }.getOrNull()
+            if (maxMetrics != null) {
+                val bounds = maxMetrics.bounds
+                val insetCutout = maxMetrics.windowInsets.displayCutout
+                    ?.let { maxOf(it.safeInsetLeft, it.safeInsetRight) } ?: 0
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return CaptureDisplayMetrics(
+                        width = bounds.width(),
+                        height = bounds.height(),
+                        densityDpi = resources.displayMetrics.densityDpi,
+                        safeHorizontalInsetPx = maxOf(displayCutoutInset, insetCutout),
+                    )
+                }
             }
         }
         if (defaultDisplay != null) {

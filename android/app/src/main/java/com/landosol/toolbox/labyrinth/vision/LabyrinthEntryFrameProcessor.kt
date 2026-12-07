@@ -953,6 +953,7 @@ class LabyrinthEntryFrameProcessor(
             standard(EntryAnchorId.RUN_CLEAR_CONGRATULATIONS_TITLE, 430, 280, 1060, 330),
             standard(EntryAnchorId.RUN_CLEAR_CHARACTER_SUMMARY_TITLE, 650, 80, 620, 110),
             standard(EntryAnchorId.RUN_CLEAR_NEXT_BUTTON, 1452, 946, 388, 92),
+            standard(EntryAnchorId.RUN_CLEAR_NEXT_BUTTON, 1452, 948, 388, 92),
             standard(EntryAnchorId.RUN_CLEAR_REWARD_ANIMATION_TITLE, 650, 80, 620, 120),
             standard(EntryAnchorId.RUN_CLEAR_CHEST_ANIMATION_TITLE, 650, 80, 620, 120),
             // 宝箱开封结果 title bar: blue band y 60..112 on the 2026-09-17 recording; crop matches this rect exactly.
@@ -962,6 +963,7 @@ class LabyrinthEntryFrameProcessor(
             // 我的主页 tab on the labyrinth home bottom bar (2026-09-17 recording t10.5). The
             // selected 冒险 tab is not used: tapping the active tab makes no server request.
             standard(EntryAnchorId.DAWN_HOME_MY_HOME_TAB, 85, 945, 175, 125),
+            standard(EntryAnchorId.DAWN_HOME_MY_HOME_TAB, 85, 947, 175, 125),
             // 迷宫遗物效果 popup (迷宫大师 opening relic). Same modal shell as 获得道具, but the
             // title and the two-line instruction differ; the close button is shared.
             standard(EntryAnchorId.RELIC_EFFECT_TITLE, 760, 50, 400, 75),
